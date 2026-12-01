@@ -1,0 +1,18 @@
+"""码垛0x33: XY(int16 LE) + 圆盘目标索引(uint16 LE) + yaw(float32 LE), 共14字节。
+
+[0x39][0x33][x:2B][y:2B][target_index:2B][yaw:4B][XOR][0xFF]
+target_index为当前待放颜色对应的车上圆盘槽号1/2/3, 原Z字段不再发送深度。
+独立抓回脚本test_grab.py复用此编码，target_index直接取用户指定的转盘索引。
+yaw单位为度, 正=右偏。XOR覆盖功能码和全部10字节载荷。
+复用公共14字节0x33编码，仅将第三字段解释为码垛目标槽号。
+"""
+
+from agv_vision.serial_protocol import STM32Protocol
+
+
+class StackSTM32Protocol(STM32Protocol):
+    def rawdata_send(self, x_mm, y_mm, target_index, yaw_angle=0.0):
+        """发送XY(mm)、圆盘目标槽号1/2/3和车体偏航角(度)。"""
+        if target_index not in (1, 2, 3):
+            raise ValueError('target_index must be 1, 2 or 3')
+        return super().rawdata_send(x_mm, y_mm, target_index, yaw_angle=yaw_angle)

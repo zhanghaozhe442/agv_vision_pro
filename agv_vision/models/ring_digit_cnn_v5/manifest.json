@@ -1,0 +1,32 @@
+{
+  "backend": "tiny_digit_ensemble",
+  "classes": [
+    0,
+    1,
+    2,
+    3
+  ],
+  "input_channels": 2,
+  "input_size": 64,
+  "preprocessing": "ring_context_and_all_ink_v2",
+  "threshold": 0.75,
+  "thresholds": {
+    "1": 0.75,
+    "2": 0.75,
+    "3": 0.75
+  },
+  "margin": 0.35,
+  "models": [
+    {
+      "file": "digit_17.onnx",
+      "sha256": "1c307a26ee77ad95e5b4101ab96f2ad4050a8124c1e1b4dded3b7dba870a1876",
+      "size": 436017
+    },
+    {
+      "file": "digit_83.onnx",
+      "sha256": "e031eb43e2c540e264ba992925dc6fca13419cd5a96782378f076eaecb9eaffc",
+      "size": 436017
+    }
+  ],
+  "training_data": "field captures (427 pos + 153 neg) + motion-blur/perspective/dashed-ring simulation, fine-tuned from v5"
+}

@@ -1,0 +1,31 @@
+cmake_minimum_required(VERSION 3.16)
+project(rcs_imu LANGUAGES C CXX)
+
+find_package(ament_cmake REQUIRED)
+find_package(rclcpp REQUIRED)
+find_package(sensor_msgs REQUIRED)
+find_package(geometry_msgs REQUIRED)
+find_package(std_msgs REQUIRED)
+find_package(std_srvs REQUIRED)
+find_package(tf2 REQUIRED)
+
+add_subdirectory(third_party/lpms)
+add_executable(rcs_imu_node src/rcs_imu_node.cpp)
+target_include_directories(rcs_imu_node PRIVATE include)
+target_link_libraries(rcs_imu_node rcs_imu_lpms)
+ament_target_dependencies(rcs_imu_node rclcpp sensor_msgs geometry_msgs std_msgs std_srvs tf2)
+
+install(TARGETS rcs_imu_node DESTINATION lib/${PROJECT_NAME})
+install(DIRECTORY config launch DESTINATION share/${PROJECT_NAME})
+install(FILES third_party/lpms/LICENSE.txt DESTINATION share/${PROJECT_NAME}/third_party/lpms)
+
+if(BUILD_TESTING)
+  enable_testing()
+  add_executable(rcs_imu_conversion_test test/test_conversion.cpp)
+  target_include_directories(rcs_imu_conversion_test PRIVATE include)
+  target_link_libraries(rcs_imu_conversion_test rcs_imu_lpms)
+  ament_target_dependencies(rcs_imu_conversion_test sensor_msgs tf2)
+  add_test(NAME imu_conversion COMMAND rcs_imu_conversion_test)
+endif()
+
+ament_package()
