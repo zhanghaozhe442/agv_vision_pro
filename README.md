@@ -82,6 +82,8 @@ ros2 run agv_vision web_preview --port 8080
 ros2 topic pub --once /task/manual_arrive std_msgs/msg/Bool '{data: true}'
 ```
 
+STM32 调参面板提供独立入口 `ros2 run agv_vision stm32_debug`，默认使用 BLE。安装面板依赖和通过 SSH 调试车载 NX 的步骤见 [STM32 调参面板与 NX 远程调试](agv_vision/stm32_debug/README.md)。
+
 独立 IMU 入口默认只读取及解算，不向 STM32 转发：
 
 ```bash

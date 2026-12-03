@@ -29,7 +29,6 @@ class TurntableFeedbackTests(unittest.TestCase):
         with patch.object(turntable, 'YoloDetector'), patch.object(
                 turntable, 'open_camera', side_effect=AssertionError('不能打开相机')):
             self.flow = turntable.MergeTurntableLoop(args, protocol=self.protocol)
-        self.flow.tt = Mock(update=Mock(return_value=True))
         self.flow.dz_frames_required = 1
         self.flow.detector.detect_all.side_effect = lambda frame: [dict(
             color_id=self.flow._cur_target_color, cx=100., cy=150., box=(80,130,120,170))]
@@ -43,8 +42,8 @@ class TurntableFeedbackTests(unittest.TestCase):
         self.flow.close()
 
     def arm_current_target(self):
-        self.assertEqual(self.flow.phase, turntable.PHASE_WAIT)
-        for _ in range(3):
+        self.assertEqual(self.flow.phase, turntable.PHASE_TUNE)
+        for _ in range(2):
             self.flow.step_frame(self.frame)
         self.assertEqual(self.flow.phase, turntable.PHASE_CRANE)
 
@@ -71,7 +70,7 @@ class TurntableFeedbackTests(unittest.TestCase):
         self.arm_current_target()
         self.receive(104.)
         self.assertEqual((self.flow.done_count, self.flow._cur_target_color), (2, 1))
-        self.assertEqual(self.flow.phase, turntable.PHASE_WAIT)
+        self.assertEqual(self.flow.phase, turntable.PHASE_TUNE)
         self.assertEqual(self.output.getvalue().count('🤏 抓取完成'), 2)
 
     def test_done_and_stale_flags_cannot_increase_count_beyond_three(self):
@@ -86,13 +85,56 @@ class TurntableFeedbackTests(unittest.TestCase):
         self.assertEqual((self.flow.done_count, self.flow.grab_count), (3, 3))
         self.assertEqual(self.output.getvalue().count('🤏 抓取完成'), 3)
 
-    def test_waiting_or_unsent_target_does_not_accept_feedback(self):
+    def test_unsent_target_does_not_accept_feedback(self):
         self.receive(100.)
         self.assertEqual(self.flow.done_count, 0)
-        self.flow.step_frame(self.frame)  # WAIT -> TUNE，尚未发送当前色坐标。
+        self.flow.detector.detect_all.return_value = []
+        self.flow.detector.detect_all.side_effect = None
+        self.flow.step_frame(self.frame)
         self.receive(104.)
         self.assertEqual(self.flow.done_count, 0)
         self.assertEqual(self.flow.phase, turntable.PHASE_TUNE)
+
+    def test_streams_moving_target_on_first_frame_and_each_visible_frame(self):
+        other = dict(color_id=2, cy=300, box=(90, 280, 110, 320))
+        first = dict(color_id=4, cy=150, box=(80, 130, 120, 170))
+        moved = dict(color_id=4, cy=180, box=(110, 160, 150, 200))
+        self.flow.args.smooth_alpha = 1.0
+        self.flow.detector.detect_all.side_effect = [
+            [first, other], [moved, other], [other], [first, other],
+        ]
+        self.flow.detector.box_width_to_mm.side_effect = [
+            (40., -80., 200.), (65., -70., 200.), (40., -80., 200.),
+        ]
+        with patch.object(self.protocol, 'rawdata_send', return_value=True) as send:
+            self.protocol.is_crane_done = True  # 第一帧前残留的反馈。
+            self.flow.step_frame(self.frame)
+            send.assert_called_once_with(40, -80, 1)
+            self.assertEqual(self.flow.done_count, 0)
+            self.flow.step_frame(self.frame)
+            send.assert_called_with(65, -70, 1)
+            self.flow.step_frame(self.frame)
+            self.assertEqual(send.call_count, 2)
+            self.flow.step_frame(self.frame)
+            send.assert_called_with(40, -80, 1)
+            self.assertEqual(send.call_count, 3)
+
+    def test_single_color_mode_does_not_send_another_colors_coordinates(self):
+        args = turntable.parse_args(['--color', '3', '--no-ros'])
+        protocol = Mock(is_connected=True, is_crane_done=False)
+        protocol.rawdata_send.return_value = True
+        flow = turntable.MergeTurntableLoop(args, protocol=protocol,
+                                            detector=self.flow.detector)
+        self.addCleanup(flow.close)
+        flow.detector.detect_all.side_effect = None
+        flow.detector.detect_all.return_value = [dict(
+            color_id=1, cy=200, box=(80, 130, 120, 170))]
+        flow.step_frame(self.frame)
+        protocol.rawdata_send.assert_not_called()
+        flow.detector.detect_all.return_value.append(dict(
+            color_id=3, cy=150, box=(80, 130, 120, 170)))
+        flow.step_frame(self.frame)
+        protocol.rawdata_send.assert_called_once_with(12, -50, 1)
 
     def test_failed_coordinate_write_does_not_arm_completion(self):
         self.flow.phase = turntable.PHASE_TUNE

@@ -7,7 +7,7 @@
 | 文件 | 功能 |
 | --- | --- |
 | [__init__.py](__init__.py) | load_modules() 导入四个区域模块；仅显式指定目录时兼容外部旧脚本。 |
-| [turntable_grab.py](turntable_grab.py) | 转盘动静判断、按颜色顺序发送当前物料坐标，收到完成反馈后切换下一车槽。 |
+| [turntable_grab.py](turntable_grab.py) | 逐帧发送当前目标色的物料坐标，收到完成反馈后切换下一目标。旧停稳检测器存放在 [废弃逻辑](../../deprecated_logic/)。 |
 | [ring_place_grab.py](ring_place_grab.py) | 粗加工放置与抓回基础类，供上层 RingProcessTask 继承并复用相机、协议和动作步骤。 |
 | [ring_place.py](ring_place.py) | 第一轮暂存放置：根据任务颜色与环位映射发送目标圆心并等待完成。 |
 | [stack_place.py](stack_place.py) | 第二轮按地面环 1→2→3 检测已有底块，选择车上同色槽位进行码垛。 |

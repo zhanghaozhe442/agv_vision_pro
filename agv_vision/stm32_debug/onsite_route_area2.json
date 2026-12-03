@@ -1,0 +1,327 @@
+{
+  "schema": 1,
+  "start_area": 2,
+  "profile_flags": [
+    0,
+    1,
+    1
+  ],
+  "boundary_mode": "center_safe_lines",
+  "frame": "field_xy_reversed_initial_body_center",
+  "source": "onsite_localization",
+  "points": [
+    {
+      "name": "qr_point",
+      "target": [
+        1063.643,
+        92.591,
+        0.0
+      ],
+      "begin": [
+        0,
+        0
+      ],
+      "end": [
+        0,
+        0
+      ],
+      "order": 0,
+      "ready": 1
+    },
+    {
+      "name": "qr_exit",
+      "target": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "begin": [
+        0,
+        0
+      ],
+      "end": [
+        0,
+        0
+      ],
+      "order": 0,
+      "ready": 0
+    },
+    {
+      "name": "material_1",
+      "target": [
+        1958.821,
+        966.522,
+        0.0
+      ],
+      "begin": [
+        0,
+        0
+      ],
+      "end": [
+        0,
+        0
+      ],
+      "order": 0,
+      "ready": 1
+    },
+    {
+      "name": "process_1",
+      "target": [
+        192.745,
+        1228.025,
+        180.0
+      ],
+      "begin": [
+        0,
+        0
+      ],
+      "end": [
+        0,
+        0
+      ],
+      "order": 0,
+      "ready": 1
+    },
+    {
+      "name": "to_storage_1",
+      "target": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "begin": [
+        0,
+        0
+      ],
+      "end": [
+        0,
+        0
+      ],
+      "order": 0,
+      "ready": 0
+    },
+    {
+      "name": "storage_1",
+      "target": [
+        1166.367,
+        1967.894,
+        90.0
+      ],
+      "begin": [
+        0,
+        0
+      ],
+      "end": [
+        0,
+        0
+      ],
+      "order": 1,
+      "ready": 1
+    },
+    {
+      "name": "to_material_2",
+      "target": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "begin": [
+        0,
+        0
+      ],
+      "end": [
+        0,
+        0
+      ],
+      "order": 0,
+      "ready": 0
+    },
+    {
+      "name": "material_2",
+      "target": [
+        1974.193,
+        1008.412,
+        0.0
+      ],
+      "begin": [
+        0,
+        0
+      ],
+      "end": [
+        0,
+        0
+      ],
+      "order": 0,
+      "ready": 1
+    },
+    {
+      "name": "process_2",
+      "target": [
+        212.61,
+        1267.149,
+        180.0
+      ],
+      "begin": [
+        0,
+        0
+      ],
+      "end": [
+        0,
+        0
+      ],
+      "order": 1,
+      "ready": 1
+    },
+    {
+      "name": "to_storage_2",
+      "target": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "begin": [
+        0,
+        0
+      ],
+      "end": [
+        0,
+        0
+      ],
+      "order": 0,
+      "ready": 0
+    },
+    {
+      "name": "storage_2",
+      "target": [
+        1191.085,
+        2027.566,
+        90.0
+      ],
+      "begin": [
+        0,
+        0
+      ],
+      "end": [
+        0,
+        0
+      ],
+      "order": 0,
+      "ready": 1
+    },
+    {
+      "name": "to_start",
+      "target": [
+        166.61,
+        1763.56,
+        90.0
+      ],
+      "begin": [
+        0,
+        0
+      ],
+      "end": [
+        0,
+        0
+      ],
+      "order": 1,
+      "ready": 1
+    },
+    {
+      "name": "start_point",
+      "target": [
+        69.112,
+        -45.681,
+        90.0
+      ],
+      "begin": [
+        0,
+        0
+      ],
+      "end": [
+        0,
+        0
+      ],
+      "order": 0,
+      "ready": 1
+    }
+  ],
+  "rectangles": [
+    {
+      "bounds": [
+        0.0,
+        0.0,
+        0.0,
+        0.0
+      ],
+      "ready": 0
+    },
+    {
+      "bounds": [
+        0.0,
+        0.0,
+        0.0,
+        0.0
+      ],
+      "ready": 0
+    },
+    {
+      "bounds": [
+        0.0,
+        0.0,
+        0.0,
+        0.0
+      ],
+      "ready": 0
+    },
+    {
+      "bounds": [
+        0.0,
+        0.0,
+        0.0,
+        0.0
+      ],
+      "ready": 0
+    },
+    {
+      "bounds": [
+        0.0,
+        0.0,
+        0.0,
+        0.0
+      ],
+      "ready": 0
+    }
+  ],
+  "departures": [
+    {
+      "name": "raw_exit_1",
+      "target": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "order": 0,
+      "ready": 0
+    },
+    {
+      "name": "raw_exit_2",
+      "target": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "order": 0,
+      "ready": 0
+    }
+  ],
+  "settings": {
+    "field_body_length_mm": 300.0,
+    "field_body_width_mm": 300.0,
+    "field_margin_mm": 0,
+    "field_edge_margin_mm": 0,
+    "field_lookahead_s": 0.3,
+    "field_reverse_x": 0.0,
+    "field_reverse_y": 0.0,
+    "field_edge_tolerance_mm": 5.0
+  }
+}

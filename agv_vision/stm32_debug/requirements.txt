@@ -1,0 +1,5 @@
+PyQt5>=5.15,<5.16
+numpy>=1.22,<2
+pyqtgraph>=0.13.7,<0.14
+pyserial==3.5
+bleak==3.0.2

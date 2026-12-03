@@ -5,6 +5,7 @@
   <description>AGV智能搬运视觉系统 - ROS 2</description>
   <maintainer email="dev@example.com">dev</maintainer>
   <license>MIT</license>
+  <license file="stm32_debug/LICENSE">CC0-1.0</license>
 
   <buildtool_depend>ament_python</buildtool_depend>
   <exec_depend>rclpy</exec_depend>

@@ -732,6 +732,7 @@ class TaskManagerNodeManual(HeartbeatTaskMixin, Node):
         before_phase = flow.phase
         before_done = getattr(flow, 'done_count', None)
         before_color = getattr(flow, '_cur_target_color', None)
+        before_sent = getattr(flow, '_awaiting_grab_feedback', None)
         last_rx = getattr(flow, '_last_crane_rx_t', 0.0)
         received_at = time.time()
         self.protocol.is_crane_done = True
@@ -746,10 +747,10 @@ class TaskManagerNodeManual(HeartbeatTaskMixin, Node):
             else:
                 self.protocol.is_crane_done = False
                 tt = self.modules[0]
-                if before_phase == tt.PHASE_WAIT:
-                    reason = '等待当前目标可见/转盘停稳，尚未开始本色作业；忽略重复或过期反馈'
-                elif before_phase == tt.PHASE_DONE:
+                if before_phase == tt.PHASE_DONE:
                     reason = '本批次已完成'
+                elif before_sent is False:
+                    reason = '当前目标尚未成功发送坐标，忽略重复或过期反馈'
                 elif received_at - last_rx < tt.CRANE_DONE_DEBOUNCE:
                     reason = f'{tt.CRANE_DONE_DEBOUNCE:g}s 重复反馈抑制窗口内'
                 else:

@@ -206,7 +206,9 @@ class YoloDetector:
             return None
         cx = (x1 + x2) / 2.0
         cy = (y1 + y2) / 2.0
-        return converter.material_pixel_to_mm(cx, cy, w_px)
+        return converter.material_pixel_to_mm(
+            cx, cy, w_px, size_endpoints=((float(x1), cy), (float(x2), cy))
+        )
 
     # ---------------- 内部: 推理 + 后处理 ----------------
 

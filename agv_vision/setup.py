@@ -10,6 +10,11 @@ data_files = [
     ('share/' + package_name, ['package.xml']),
     ('share/' + package_name + '/launch', glob('launch/*.launch.py')),
     ('share/' + package_name + '/config', glob('config/*.yaml')),
+    ('share/' + package_name + '/stm32_debug',
+     glob('stm32_debug/*.py') + glob('stm32_debug/*.json') +
+     ['stm32_debug/LICENSE', 'stm32_debug/requirements.txt', 'stm32_debug/README.md']),
+    ('share/' + package_name + '/stm32_debug/simulation',
+     glob('stm32_debug/simulation/*.py') + glob('stm32_debug/simulation/*.c')),
 ]
 for directory in sorted(Path('models').rglob('*')):
     if directory.is_dir():
@@ -39,6 +44,7 @@ setup(
             'task_manager_node_manual = agv_vision.task_manager_node_manual:main',
             'ring_process_cached_test = agv_vision.ring_process_task:main',
             'web_preview = agv_vision.web_preview:main',
+            'stm32_debug = agv_vision.stm32_debug:main',
         ],
     },
 )

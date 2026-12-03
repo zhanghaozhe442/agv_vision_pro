@@ -43,7 +43,7 @@ _PAGE = """<!doctype html>
   <button onclick="press('s')">s 截图</button>
   <button onclick="press('r')">r 重置</button>
   <button onclick="press('c')">c 模拟完成</button>
-  <button onclick="press(' ')">空格 强制</button>
+  __SPACE_BUTTON__
   <button onclick="press('g')">g 抓取</button>
   <button onclick="press('f')">f 推进</button>
   <button onclick="press('1')">1</button>
@@ -105,10 +105,11 @@ class WebViewer:
     """后台线程提供 MJPEG 页面, 主循环只需 update()/get_key()。"""
 
     def __init__(self, title='AGV Vision', host='0.0.0.0', port=8080,
-                 quality=80, fps=20.0):
+                 quality=80, fps=20.0, *, show_space=True):
         self.title = title
         self.quality = int(quality)
         self.fps = max(1.0, float(fps))
+        self.show_space = show_space
         self.host = host
         self.port = int(port)
         self._cond = threading.Condition()
@@ -194,7 +195,10 @@ class WebViewer:
 
     def _make_handler(self):
         viewer = self
-        page = _PAGE.replace('__TITLE__', viewer.title).encode('utf-8')
+        space_button = """<button onclick="press(' ')">空格 强制</button>"""
+        page = (_PAGE.replace('__TITLE__', viewer.title)
+                .replace('__SPACE_BUTTON__', space_button if viewer.show_space else '')
+                .encode('utf-8'))
 
         class Handler(BaseHTTPRequestHandler):
             protocol_version = 'HTTP/1.1'

@@ -1,0 +1,297 @@
+{
+  "schema": 1,
+  "frame": "field_x_up_y_left_initial_body_center",
+  "source": "onsite_localization",
+  "points": [
+    {
+      "name": "qr_point",
+      "target": [
+        1023.718,
+        -101.52,
+        0.0
+      ],
+      "begin": [
+        0.0,
+        0.0
+      ],
+      "end": [
+        0.0,
+        0.0
+      ],
+      "order": 0,
+      "ready": 1
+    },
+    {
+      "name": "qr_exit",
+      "target": [
+        1023.599,
+        -101.328,
+        0.0
+      ],
+      "begin": [
+        0.0,
+        0.0
+      ],
+      "end": [
+        0.0,
+        0.0
+      ],
+      "order": 0,
+      "ready": 1
+    },
+    {
+      "name": "material_1",
+      "target": [
+        76.296,
+        -1097.382,
+        0.0
+      ],
+      "begin": [
+        0.0,
+        0.0
+      ],
+      "end": [
+        0.0,
+        0.0
+      ],
+      "order": 1,
+      "ready": 1
+    },
+    {
+      "name": "process_1",
+      "target": [
+        1930.055,
+        -1053.776,
+        180.0
+      ],
+      "begin": [
+        0.0,
+        0.0
+      ],
+      "end": [
+        0.0,
+        0.0
+      ],
+      "order": 1,
+      "ready": 1
+    },
+    {
+      "name": "to_storage_1",
+      "target": [
+        2011.373,
+        -1863.072,
+        0.0
+      ],
+      "begin": [
+        0.0,
+        0.0
+      ],
+      "end": [
+        0.0,
+        0.0
+      ],
+      "order": 0,
+      "ready": 1
+    },
+    {
+      "name": "storage_1",
+      "target": [
+        1106.643,
+        -1866.148,
+        90.0
+      ],
+      "begin": [
+        0.0,
+        0.0
+      ],
+      "end": [
+        0.0,
+        0.0
+      ],
+      "order": 1,
+      "ready": 1
+    },
+    {
+      "name": "to_material_2",
+      "target": [
+        166.483,
+        -1930.253,
+        0.0
+      ],
+      "begin": [
+        0.0,
+        0.0
+      ],
+      "end": [
+        0.0,
+        0.0
+      ],
+      "order": 1,
+      "ready": 1
+    },
+    {
+      "name": "material_2",
+      "target": [
+        109.101,
+        -1081.361,
+        0.0
+      ],
+      "begin": [
+        0.0,
+        0.0
+      ],
+      "end": [
+        0.0,
+        0.0
+      ],
+      "order": 0,
+      "ready": 1
+    },
+    {
+      "name": "process_2",
+      "target": [
+        1950.466,
+        -1005.654,
+        180.0
+      ],
+      "begin": [
+        0.0,
+        0.0
+      ],
+      "end": [
+        0.0,
+        0.0
+      ],
+      "order": 1,
+      "ready": 1
+    },
+    {
+      "name": "to_storage_2",
+      "target": [
+        2039.136,
+        -1820.295,
+        0.0
+      ],
+      "begin": [
+        0.0,
+        0.0
+      ],
+      "end": [
+        0.0,
+        0.0
+      ],
+      "order": 0,
+      "ready": 1
+    },
+    {
+      "name": "storage_2",
+      "target": [
+        1116.825,
+        -1882.986,
+        90.0
+      ],
+      "begin": [
+        0.0,
+        0.0
+      ],
+      "end": [
+        0.0,
+        0.0
+      ],
+      "order": 1,
+      "ready": 1
+    },
+    {
+      "name": "to_start",
+      "target": [
+        185.31,
+        -1882.871,
+        0.0
+      ],
+      "begin": [
+        0.0,
+        0.0
+      ],
+      "end": [
+        0.0,
+        0.0
+      ],
+      "order": 1,
+      "ready": 1
+    },
+    {
+      "name": "start_point",
+      "target": [
+        39.978,
+        -12.43,
+        0.0
+      ],
+      "begin": [
+        0.0,
+        0.0
+      ],
+      "end": [
+        0.0,
+        0.0
+      ],
+      "order": 0,
+      "ready": 1
+    }
+  ],
+  "rectangles": [
+    {
+      "bounds": [
+        0.0,
+        2400.0,
+        -2400.0,
+        0.0
+      ],
+      "ready": 1
+    },
+    {
+      "bounds": [
+        1400.0,
+        1850.0,
+        -1000.0,
+        -550.0
+      ],
+      "ready": 1
+    },
+    {
+      "bounds": [
+        0.0,
+        0.0,
+        0.0,
+        0.0
+      ],
+      "ready": 0
+    },
+    {
+      "bounds": [
+        550.0,
+        1000.0,
+        -1000.0,
+        -550.0
+      ],
+      "ready": 1
+    },
+    {
+      "bounds": [
+        550.0,
+        1000.0,
+        -1950.0,
+        -1400.0
+      ],
+      "ready": 1
+    }
+  ],
+  "settings": {
+    "field_body_length_mm": 300.0,
+    "field_body_width_mm": 300.0,
+    "field_margin_mm": 20.0,
+    "field_edge_margin_mm": 0.0,
+    "field_lookahead_s": 0.3,
+    "field_reverse_x": 0.0,
+    "field_reverse_y": 0.0
+  }
+}

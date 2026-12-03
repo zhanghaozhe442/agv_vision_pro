@@ -1,0 +1,338 @@
+{
+  "schema": 1,
+  "frame": "field_xy_reversed_initial_body_center",
+  "source": "onsite_seeded_estimate",
+  "points": [
+    {
+      "name": "qr_point",
+      "target": [
+        -1023.718,
+        101.52,
+        0
+      ],
+      "begin": [
+        0,
+        0
+      ],
+      "end": [
+        0,
+        0
+      ],
+      "order": 0,
+      "ready": 1,
+      "planning_note": "规则中心线初版；含已有目标及估算过渡点，现场定位微调"
+    },
+    {
+      "name": "qr_exit",
+      "target": [
+        -150.0,
+        101.328,
+        0
+      ],
+      "begin": [
+        0,
+        0
+      ],
+      "end": [
+        0,
+        0
+      ],
+      "order": 0,
+      "ready": 1,
+      "planning_note": "规则中心线初版；含已有目标及估算过渡点，现场定位微调"
+    },
+    {
+      "name": "material_1",
+      "target": [
+        -76.296,
+        1097.382,
+        0
+      ],
+      "begin": [
+        0,
+        0
+      ],
+      "end": [
+        0,
+        0
+      ],
+      "order": 1,
+      "ready": 1,
+      "planning_note": "规则中心线初版；含已有目标及估算过渡点，现场定位微调"
+    },
+    {
+      "name": "process_1",
+      "target": [
+        -2050.0,
+        1050.0,
+        180.0
+      ],
+      "begin": [
+        0,
+        0
+      ],
+      "end": [
+        0,
+        0
+      ],
+      "order": 1,
+      "ready": 1,
+      "planning_note": "规则中心线初版；含已有目标及估算过渡点，现场定位微调"
+    },
+    {
+      "name": "to_storage_1",
+      "target": [
+        -2000.0,
+        2000.0,
+        90.0
+      ],
+      "begin": [
+        0,
+        0
+      ],
+      "end": [
+        0,
+        0
+      ],
+      "order": 1,
+      "ready": 1,
+      "planning_note": "规则中心线初版；含已有目标及估算过渡点，现场定位微调"
+    },
+    {
+      "name": "storage_1",
+      "target": [
+        -1106.643,
+        2000.0,
+        90.0
+      ],
+      "begin": [
+        0,
+        0
+      ],
+      "end": [
+        0,
+        0
+      ],
+      "order": 0,
+      "ready": 1,
+      "planning_note": "规则中心线初版；含已有目标及估算过渡点，现场定位微调"
+    },
+    {
+      "name": "to_material_2",
+      "target": [
+        -150.0,
+        2000.0,
+        0
+      ],
+      "begin": [
+        0,
+        0
+      ],
+      "end": [
+        0,
+        0
+      ],
+      "order": 0,
+      "ready": 1,
+      "planning_note": "规则中心线初版；含已有目标及估算过渡点，现场定位微调"
+    },
+    {
+      "name": "material_2",
+      "target": [
+        -109.101,
+        1081.361,
+        0
+      ],
+      "begin": [
+        0,
+        0
+      ],
+      "end": [
+        0,
+        0
+      ],
+      "order": 1,
+      "ready": 1,
+      "planning_note": "规则中心线初版；含已有目标及估算过渡点，现场定位微调"
+    },
+    {
+      "name": "process_2",
+      "target": [
+        -2070.0,
+        1050.0,
+        180.0
+      ],
+      "begin": [
+        0,
+        0
+      ],
+      "end": [
+        0,
+        0
+      ],
+      "order": 1,
+      "ready": 1,
+      "planning_note": "规则中心线初版；含已有目标及估算过渡点，现场定位微调"
+    },
+    {
+      "name": "to_storage_2",
+      "target": [
+        -2000.0,
+        2000.0,
+        90.0
+      ],
+      "begin": [
+        0,
+        0
+      ],
+      "end": [
+        0,
+        0
+      ],
+      "order": 1,
+      "ready": 1,
+      "planning_note": "规则中心线初版；含已有目标及估算过渡点，现场定位微调"
+    },
+    {
+      "name": "storage_2",
+      "target": [
+        -1116.825,
+        2000.0,
+        90.0
+      ],
+      "begin": [
+        0,
+        0
+      ],
+      "end": [
+        0,
+        0
+      ],
+      "order": 0,
+      "ready": 1,
+      "planning_note": "规则中心线初版；含已有目标及估算过渡点，现场定位微调"
+    },
+    {
+      "name": "to_start",
+      "target": [
+        -150.0,
+        2000.0,
+        0
+      ],
+      "begin": [
+        0,
+        0
+      ],
+      "end": [
+        0,
+        0
+      ],
+      "order": 0,
+      "ready": 1,
+      "planning_note": "规则中心线初版；含已有目标及估算过渡点，现场定位微调"
+    },
+    {
+      "name": "start_point",
+      "target": [
+        -39.978,
+        12.43,
+        0
+      ],
+      "begin": [
+        0,
+        0
+      ],
+      "end": [
+        0,
+        0
+      ],
+      "order": 0,
+      "ready": 1,
+      "planning_note": "规则中心线初版；含已有目标及估算过渡点，现场定位微调"
+    }
+  ],
+  "rectangles": [
+    {
+      "bounds": [
+        -2100,
+        0,
+        0,
+        2100
+      ],
+      "ready": 1
+    },
+    {
+      "bounds": [
+        -1850,
+        -1100,
+        250,
+        1000
+      ],
+      "ready": 1
+    },
+    {
+      "bounds": [
+        -1850,
+        -1100,
+        1100,
+        1850
+      ],
+      "ready": 1
+    },
+    {
+      "bounds": [
+        -1000,
+        -250,
+        250,
+        1000
+      ],
+      "ready": 1
+    },
+    {
+      "bounds": [
+        -1000,
+        -250,
+        1100,
+        1850
+      ],
+      "ready": 1
+    }
+  ],
+  "settings": {
+    "field_body_length_mm": 300.0,
+    "field_body_width_mm": 300.0,
+    "field_margin_mm": 0,
+    "field_edge_margin_mm": 0,
+    "field_lookahead_s": 0.3,
+    "field_reverse_x": 0.0,
+    "field_reverse_y": 0.0,
+    "field_edge_tolerance_mm": 5
+  },
+  "estimate_notes": [
+    "中心线按规则图、起点中心(0,0)及约300方车初估；不是实测。禁区已扩150一次，运行不再扩。转向外廓需现场核验。",
+    "XY已从旧路线整体取反；扫码点为负X，yaw保持原值。"
+  ],
+  "boundary_mode": "center_safe_lines",
+  "departures": [
+    {
+      "name": "raw_exit_1",
+      "target": [
+        -90,
+        1050,
+        180
+      ],
+      "order": 1,
+      "ready": 0
+    },
+    {
+      "name": "raw_exit_2",
+      "target": [
+        -90,
+        1050,
+        180
+      ],
+      "order": 1,
+      "ready": 0
+    }
+  ]
+}

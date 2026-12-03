@@ -490,7 +490,10 @@ class MaterialDetector:
             return None
         cx = M['m10'] / M['m00']
         cy = M['m01'] / M['m00']
-        return converter.material_pixel_to_mm(cx, cy, float(w_px))
+        return converter.material_pixel_to_mm(
+            cx, cy, float(w_px),
+            size_endpoints=((float(_x), cy), (float(_x + w_px), cy)),
+        )
 
     def _get_color_mask(self, hsv, color_id):
         """获取指定颜色的二值蒙版"""

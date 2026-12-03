@@ -88,6 +88,23 @@ class CoordConverter:
         undist = cv2.undistortPoints(pts, self.K, self.dist_coeffs, P=self.K)
         return float(undist[0, 0, 0]), float(undist[0, 0, 1])
 
+    def undistort_span(self, u1, v1, u2, v2):
+        """
+        去畸变线段长度: 将畸变图像上两个端点的像素距离矫正为理想针孔坐标下的距离
+
+        :param u1, v1: 起点像素坐标
+        :param u2, v2: 终点像素坐标
+        :return: 去畸变后的像素距离
+        """
+        if not np.any(self.dist_coeffs):
+            return math.hypot(u2 - u1, v2 - v1)
+
+        pts = np.array([[[u1, v1]], [[u2, v2]]], dtype=np.float64)
+        undist = cv2.undistortPoints(pts, self.K, self.dist_coeffs, P=self.K)
+        du = float(undist[1, 0, 0] - undist[0, 0, 0])
+        dv = float(undist[1, 0, 1] - undist[0, 0, 1])
+        return math.hypot(du, dv)
+
     def estimate_depth(self, pixel_size, known_size_mm):
         """
         利用已知物体尺寸估算深度 (相机到物体的Z距离)
@@ -133,32 +150,52 @@ class CoordConverter:
         :param ring_radius_px: 最内圈圆环半径 (像素)
         :return: (x_mm, y_mm, z_mm) 毫米偏移 + 估算深度
         """
-        ring_diameter_px = ring_radius_px * 2.0
+        px = self.cx + offset_x_px
+        py = self.cy + offset_y_px
+        if ring_radius_px > 0:
+            ring_diameter_px = self.undistort_span(
+                px - ring_radius_px, py, px + ring_radius_px, py
+            )
+        else:
+            ring_diameter_px = ring_radius_px * 2.0
         z_mm = self.estimate_depth(ring_diameter_px, self.ring_diameter_mm)
 
         # 去畸变偏移量
         cx_undist, cy_undist = self.undistort_point(self.cx, self.cy)
-        px_undist, py_undist = self.undistort_point(
-            self.cx + offset_x_px, self.cy + offset_y_px
-        )
+        px_undist, py_undist = self.undistort_point(px, py)
         dx_undist = px_undist - cx_undist
         dy_undist = py_undist - cy_undist
 
         x_mm, y_mm = self.pixel_offset_to_mm(dx_undist, dy_undist, z_mm)
         return x_mm, y_mm, z_mm
 
-    def material_pixel_to_mm(self, pixel_cx, pixel_cy, pixel_diameter):
+    def material_pixel_to_mm(self, pixel_cx, pixel_cy, pixel_diameter,
+                             size_endpoints=None):
         """
         物料检测: 像素坐标 -> 三维毫米坐标 (相机坐标系)
 
         利用已知物料直径(50mm)估算深度, 再计算X/Y。
+        估算深度前先对尺寸端点做去畸变，避免边缘径向畸变影响直径测量。
 
         :param pixel_cx: 物料质心X (像素)
         :param pixel_cy: 物料质心Y (像素)
         :param pixel_diameter: 物料在图像中的等效直径 (像素)
+        :param size_endpoints: 可选 ((u1, v1), (u2, v2)) 尺寸测量端点;
+                               未提供时默认取质心左右对称端点
         :return: (x_mm, y_mm, z_mm) 相机坐标系下的三维坐标(mm)
         """
-        z_mm = self.estimate_depth(pixel_diameter, self.material_diameter_mm)
+        if size_endpoints is not None:
+            (u1, v1), (u2, v2) = size_endpoints
+            diameter_undist = self.undistort_span(u1, v1, u2, v2)
+        elif pixel_diameter >= 1.0:
+            half_d = pixel_diameter / 2.0
+            diameter_undist = self.undistort_span(
+                pixel_cx - half_d, pixel_cy, pixel_cx + half_d, pixel_cy
+            )
+        else:
+            diameter_undist = pixel_diameter
+
+        z_mm = self.estimate_depth(diameter_undist, self.material_diameter_mm)
 
         # 去畸变
         u_undist, v_undist = self.undistort_point(pixel_cx, pixel_cy)

@@ -1,0 +1,605 @@
+{
+  "schema": 1,
+  "frame": "field_x_up_y_left_initial_body_center",
+  "source": "onsite_seeded_estimate",
+  "points": [
+    {
+      "name": "qr_point",
+      "target": [
+        1023.718,
+        -101.52,
+        0.0
+      ],
+      "begin": [
+        1034.857,
+        -99.794
+      ],
+      "end": [
+        1034.817,
+        -99.796
+      ],
+      "order": 0,
+      "ready": 7,
+      "original_measurement": {
+        "name": "qr_point",
+        "target": [
+          1023.718,
+          -101.52,
+          0.0
+        ],
+        "begin": [
+          1034.857,
+          -99.794
+        ],
+        "end": [
+          1034.817,
+          -99.796
+        ],
+        "order": 0,
+        "ready": 7
+      },
+      "planning_note": "实测保留；转向锚点未实测者为估算"
+    },
+    {
+      "name": "qr_exit",
+      "target": [
+        150,
+        -101.328,
+        0
+      ],
+      "begin": [
+        1023.718,
+        -101.52
+      ],
+      "end": [
+        1023.718,
+        -101.52
+      ],
+      "order": 0,
+      "ready": 7,
+      "original_measurement": {
+        "name": "qr_exit",
+        "target": [
+          1023.599,
+          -101.328,
+          0.0
+        ],
+        "begin": [
+          0.0,
+          0.0
+        ],
+        "end": [
+          0.0,
+          0.0
+        ],
+        "order": 0,
+        "ready": 1
+      },
+      "planning_note": "估算扫码退出到外侧车道；转向锚点未实测者为估算"
+    },
+    {
+      "name": "material_1",
+      "target": [
+        76.296,
+        -1097.382,
+        0.0
+      ],
+      "begin": [
+        150,
+        -101.328
+      ],
+      "end": [
+        150,
+        -101.328
+      ],
+      "order": 1,
+      "ready": 7,
+      "original_measurement": {
+        "name": "material_1",
+        "target": [
+          76.296,
+          -1097.382,
+          0.0
+        ],
+        "begin": [
+          0.0,
+          0.0
+        ],
+        "end": [
+          0.0,
+          0.0
+        ],
+        "order": 1,
+        "ready": 1
+      },
+      "planning_note": "实测保留；转向锚点未实测者为估算"
+    },
+    {
+      "name": "process_1",
+      "target": [
+        2050,
+        -1200,
+        180
+      ],
+      "begin": [
+        150,
+        -1200
+      ],
+      "end": [
+        150,
+        -1200
+      ],
+      "order": 1,
+      "ready": 7,
+      "original_measurement": {
+        "name": "process_1",
+        "target": [
+          1930.055,
+          -1053.776,
+          180.0
+        ],
+        "begin": [
+          0.0,
+          0.0
+        ],
+        "end": [
+          0.0,
+          0.0
+        ],
+        "order": 1,
+        "ready": 1
+      },
+      "planning_note": "估算粗加工候车点；原测点侵入禁区外廓；转向锚点未实测者为估算"
+    },
+    {
+      "name": "to_storage_1",
+      "target": [
+        2000,
+        -2060,
+        90
+      ],
+      "begin": [
+        2000,
+        -1950
+      ],
+      "end": [
+        2000,
+        -2000
+      ],
+      "order": 1,
+      "ready": 7,
+      "original_measurement": {
+        "name": "to_storage_1",
+        "target": [
+          2011.373,
+          -1863.072,
+          0.0
+        ],
+        "begin": [
+          0.0,
+          0.0
+        ],
+        "end": [
+          0.0,
+          0.0
+        ],
+        "order": 0,
+        "ready": 1
+      },
+      "planning_note": "估算上方外侧转弯；提前转好90度；转向锚点未实测者为估算"
+    },
+    {
+      "name": "storage_1",
+      "target": [
+        1106.643,
+        -2060,
+        90
+      ],
+      "begin": [
+        2000,
+        -2060
+      ],
+      "end": [
+        2000,
+        -2060
+      ],
+      "order": 0,
+      "ready": 7,
+      "original_measurement": {
+        "name": "storage_1",
+        "target": [
+          1106.643,
+          -1866.148,
+          90.0
+        ],
+        "begin": [
+          0.0,
+          0.0
+        ],
+        "end": [
+          0.0,
+          0.0
+        ],
+        "order": 1,
+        "ready": 1
+      },
+      "planning_note": "实测X；Y退到外侧车道等视觉；转向锚点未实测者为估算"
+    },
+    {
+      "name": "to_material_2",
+      "target": [
+        150,
+        -2060,
+        0
+      ],
+      "begin": [
+        150,
+        -2000
+      ],
+      "end": [
+        150,
+        -2000
+      ],
+      "order": 0,
+      "ready": 7,
+      "original_measurement": {
+        "name": "to_material_2",
+        "target": [
+          166.483,
+          -1930.253,
+          0.0
+        ],
+        "begin": [
+          0.0,
+          0.0
+        ],
+        "end": [
+          0.0,
+          0.0
+        ],
+        "order": 1,
+        "ready": 1
+      },
+      "planning_note": "估算下方外侧回原料转弯；转向锚点未实测者为估算"
+    },
+    {
+      "name": "material_2",
+      "target": [
+        109.101,
+        -1081.361,
+        0.0
+      ],
+      "begin": [
+        150,
+        -2060
+      ],
+      "end": [
+        150,
+        -2060
+      ],
+      "order": 1,
+      "ready": 7,
+      "original_measurement": {
+        "name": "material_2",
+        "target": [
+          109.101,
+          -1081.361,
+          0.0
+        ],
+        "begin": [
+          0.0,
+          0.0
+        ],
+        "end": [
+          0.0,
+          0.0
+        ],
+        "order": 0,
+        "ready": 1
+      },
+      "planning_note": "实测保留；转向锚点未实测者为估算"
+    },
+    {
+      "name": "process_2",
+      "target": [
+        2070,
+        -1200,
+        180
+      ],
+      "begin": [
+        150,
+        -1200
+      ],
+      "end": [
+        150,
+        -1200
+      ],
+      "order": 1,
+      "ready": 7,
+      "original_measurement": {
+        "name": "process_2",
+        "target": [
+          1950.466,
+          -1005.654,
+          180.0
+        ],
+        "begin": [
+          0.0,
+          0.0
+        ],
+        "end": [
+          0.0,
+          0.0
+        ],
+        "order": 1,
+        "ready": 1
+      },
+      "planning_note": "估算第二次粗加工候车点，独立参数；转向锚点未实测者为估算"
+    },
+    {
+      "name": "to_storage_2",
+      "target": [
+        2000,
+        -2060,
+        90
+      ],
+      "begin": [
+        2000,
+        -1950
+      ],
+      "end": [
+        2000,
+        -2000
+      ],
+      "order": 1,
+      "ready": 7,
+      "original_measurement": {
+        "name": "to_storage_2",
+        "target": [
+          2039.136,
+          -1820.295,
+          0.0
+        ],
+        "begin": [
+          0.0,
+          0.0
+        ],
+        "end": [
+          0.0,
+          0.0
+        ],
+        "order": 0,
+        "ready": 1
+      },
+      "planning_note": "估算第二次外侧转弯，独立参数；转向锚点未实测者为估算"
+    },
+    {
+      "name": "storage_2",
+      "target": [
+        1116.825,
+        -2060,
+        90
+      ],
+      "begin": [
+        2000,
+        -2060
+      ],
+      "end": [
+        2000,
+        -2060
+      ],
+      "order": 0,
+      "ready": 7,
+      "original_measurement": {
+        "name": "storage_2",
+        "target": [
+          1116.825,
+          -1882.986,
+          90.0
+        ],
+        "begin": [
+          0.0,
+          0.0
+        ],
+        "end": [
+          0.0,
+          0.0
+        ],
+        "order": 1,
+        "ready": 1
+      },
+      "planning_note": "实测X；Y退到外侧车道等视觉；转向锚点未实测者为估算"
+    },
+    {
+      "name": "to_start",
+      "target": [
+        150,
+        -2060,
+        0
+      ],
+      "begin": [
+        150,
+        -2000
+      ],
+      "end": [
+        150,
+        -2000
+      ],
+      "order": 0,
+      "ready": 7,
+      "original_measurement": {
+        "name": "to_start",
+        "target": [
+          185.31,
+          -1882.871,
+          0.0
+        ],
+        "begin": [
+          0.0,
+          0.0
+        ],
+        "end": [
+          0.0,
+          0.0
+        ],
+        "order": 1,
+        "ready": 1
+      },
+      "planning_note": "估算返程外侧转弯；转向锚点未实测者为估算"
+    },
+    {
+      "name": "start_point",
+      "target": [
+        39.978,
+        -12.43,
+        0.0
+      ],
+      "begin": [
+        150,
+        -2060
+      ],
+      "end": [
+        150,
+        -2060
+      ],
+      "order": 0,
+      "ready": 7,
+      "original_measurement": {
+        "name": "start_point",
+        "target": [
+          39.978,
+          -12.43,
+          0.0
+        ],
+        "begin": [
+          0.0,
+          0.0
+        ],
+        "end": [
+          0.0,
+          0.0
+        ],
+        "order": 0,
+        "ready": 1
+      },
+      "planning_note": "实测保留；转向锚点未实测者为估算"
+    }
+  ],
+  "rectangles": [
+    {
+      "bounds": [
+        -150,
+        2250,
+        -2250,
+        150
+      ],
+      "ready": 1,
+      "planning_note": "规则尺寸/初始中心假设估算，需核对",
+      "original_measurement": {
+        "bounds": [
+          0.0,
+          2400.0,
+          -2400.0,
+          0.0
+        ],
+        "ready": 1
+      }
+    },
+    {
+      "bounds": [
+        1400,
+        1850,
+        -1000,
+        -550
+      ],
+      "ready": 1,
+      "planning_note": "用户已有边界，待复核",
+      "original_measurement": {
+        "bounds": [
+          1400.0,
+          1850.0,
+          -1000.0,
+          -550.0
+        ],
+        "ready": 1
+      }
+    },
+    {
+      "bounds": [
+        1200,
+        1650,
+        -1850,
+        -1400
+      ],
+      "ready": 1,
+      "planning_note": "用户本次提供",
+      "original_measurement": {
+        "bounds": [
+          0.0,
+          0.0,
+          0.0,
+          0.0
+        ],
+        "ready": 0
+      }
+    },
+    {
+      "bounds": [
+        550,
+        1000,
+        -1000,
+        -550
+      ],
+      "ready": 1,
+      "planning_note": "用户已有边界，待复核",
+      "original_measurement": {
+        "bounds": [
+          550.0,
+          1000.0,
+          -1000.0,
+          -550.0
+        ],
+        "ready": 1
+      }
+    },
+    {
+      "bounds": [
+        550,
+        1000,
+        -1850,
+        -1400
+      ],
+      "ready": 1,
+      "planning_note": "按450mm规则宽度修正的估算",
+      "original_measurement": {
+        "bounds": [
+          550.0,
+          1000.0,
+          -1950.0,
+          -1400.0
+        ],
+        "ready": 1
+      }
+    }
+  ],
+  "settings": {
+    "field_body_length_mm": 300.0,
+    "field_body_width_mm": 300.0,
+    "field_margin_mm": 20.0,
+    "field_edge_margin_mm": 0.0,
+    "field_lookahead_s": 0.3,
+    "field_reverse_x": 0.0,
+    "field_reverse_y": 0.0,
+    "field_edge_tolerance_mm": 5
+  },
+  "estimate_notes": [
+    "由用户要求按实测路线加规则图补出的调试初值；不是全场实测完成，不代表实车已通过。",
+    "假设上电(0,0)为启停区1车体中心；按2400mm场地估外边界[-150,2250,-2250,150]，必须现场核对。",
+    "右上禁区采用用户提供的X1200~1650、Y-1850~-1400；Y已按最小/最大归一化。",
+    "原右下禁区宽550与规则450不符，暂估Y=-1850~-1400，X保留550~1000。",
+    "原始实测目标随每点original_measurement保存；冲突点改为车道候车点，视觉仍需完成逼近。",
+    "ready为用户授权逐点调试的可用位，不表示估算值已实测。先逐点低速核对，禁止据此直接全流程。",
+    "暂存前的过渡点直接转到90度，原料前转到0度；原地宽区转向避免300方车在400车道中扫入禁区。",
+    "外边界判定增加5mm可调容差，仅处理近似尺寸/测量误差；不扩张禁区通行范围。"
+  ]
+}

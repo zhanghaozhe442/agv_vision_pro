@@ -1,0 +1,337 @@
+{
+  "schema": 1,
+  "boundary_mode": "center_safe_lines",
+  "frame": "field_x_up_y_left_initial_body_center",
+  "source": "onsite_seeded_estimate",
+  "points": [
+    {
+      "name": "qr_point",
+      "target": [
+        1100.0,
+        0.0,
+        0.0
+      ],
+      "begin": [
+        0,
+        0
+      ],
+      "end": [
+        0,
+        0
+      ],
+      "order": 0,
+      "ready": 1,
+      "planning_note": "板端调试初值（含估算），待核对"
+    },
+    {
+      "name": "qr_exit",
+      "target": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "begin": [
+        0,
+        0
+      ],
+      "end": [
+        0,
+        0
+      ],
+      "order": 0,
+      "ready": 0,
+      "planning_note": "板端调试初值（含估算），待核对"
+    },
+    {
+      "name": "material_1",
+      "target": [
+        90.0,
+        -1030.0,
+        0.0
+      ],
+      "begin": [
+        0,
+        0
+      ],
+      "end": [
+        0,
+        0
+      ],
+      "order": 0,
+      "ready": 1,
+      "planning_note": "板端调试初值（含估算），待核对"
+    },
+    {
+      "name": "process_1",
+      "target": [
+        1914.686,
+        -1095.903,
+        180.0
+      ],
+      "begin": [
+        0,
+        0
+      ],
+      "end": [
+        0,
+        0
+      ],
+      "order": 1,
+      "ready": 1,
+      "planning_note": "板端调试初值（含估算），待核对"
+    },
+    {
+      "name": "to_storage_1",
+      "target": [
+        1976.288,
+        -1831.829,
+        90.0
+      ],
+      "begin": [
+        0,
+        0
+      ],
+      "end": [
+        0,
+        0
+      ],
+      "order": 1,
+      "ready": 0,
+      "planning_note": "板端调试初值（含估算），待核对"
+    },
+    {
+      "name": "storage_1",
+      "target": [
+        1093.594,
+        -1922.309,
+        90.0
+      ],
+      "begin": [
+        0,
+        0
+      ],
+      "end": [
+        0,
+        0
+      ],
+      "order": 1,
+      "ready": 1,
+      "planning_note": "板端调试初值（含估算），待核对"
+    },
+    {
+      "name": "to_material_2",
+      "target": [
+        226.696,
+        -2025.142,
+        0.0
+      ],
+      "begin": [
+        0,
+        0
+      ],
+      "end": [
+        0,
+        0
+      ],
+      "order": 0,
+      "ready": 0,
+      "planning_note": "板端调试初值（含估算），待核对"
+    },
+    {
+      "name": "material_2",
+      "target": [
+        124.425,
+        -1110.394,
+        0.0
+      ],
+      "begin": [
+        0,
+        0
+      ],
+      "end": [
+        0,
+        0
+      ],
+      "order": 0,
+      "ready": 1,
+      "planning_note": "板端调试初值（含估算），待核对"
+    },
+    {
+      "name": "process_2",
+      "target": [
+        1924.326,
+        -1117.033,
+        180.0
+      ],
+      "begin": [
+        0,
+        0
+      ],
+      "end": [
+        0,
+        0
+      ],
+      "order": 1,
+      "ready": 1,
+      "planning_note": "板端调试初值（含估算），待核对"
+    },
+    {
+      "name": "to_storage_2",
+      "target": [
+        2117.536,
+        -1935.524,
+        90.0
+      ],
+      "begin": [
+        0,
+        0
+      ],
+      "end": [
+        0,
+        0
+      ],
+      "order": 1,
+      "ready": 0,
+      "planning_note": "板端调试初值（含估算），待核对"
+    },
+    {
+      "name": "storage_2",
+      "target": [
+        1165.289,
+        -1923.479,
+        90.0
+      ],
+      "begin": [
+        0,
+        0
+      ],
+      "end": [
+        0,
+        0
+      ],
+      "order": 1,
+      "ready": 1,
+      "planning_note": "板端调试初值（含估算），待核对"
+    },
+    {
+      "name": "to_start",
+      "target": [
+        250.067,
+        -1923.0,
+        0.0
+      ],
+      "begin": [
+        0,
+        0
+      ],
+      "end": [
+        0,
+        0
+      ],
+      "order": 0,
+      "ready": 1,
+      "planning_note": "板端调试初值（含估算），待核对"
+    },
+    {
+      "name": "start_point",
+      "target": [
+        14.413,
+        -87.115,
+        0.0
+      ],
+      "begin": [
+        0,
+        0
+      ],
+      "end": [
+        0,
+        0
+      ],
+      "order": 1,
+      "ready": 1,
+      "planning_note": "板端调试初值（含估算），待核对"
+    }
+  ],
+  "rectangles": [
+    {
+      "bounds": [
+        0.0,
+        2100.0,
+        -2100.0,
+        0.0
+      ],
+      "ready": 1
+    },
+    {
+      "bounds": [
+        1100.0,
+        1850.0,
+        -1000.0,
+        -250.0
+      ],
+      "ready": 1
+    },
+    {
+      "bounds": [
+        1100.0,
+        1850.0,
+        -1850.0,
+        -1100.0
+      ],
+      "ready": 1
+    },
+    {
+      "bounds": [
+        250.0,
+        1000.0,
+        -1000.0,
+        -250.0
+      ],
+      "ready": 1
+    },
+    {
+      "bounds": [
+        250.0,
+        1000.0,
+        -1850.0,
+        -1100.0
+      ],
+      "ready": 1
+    }
+  ],
+  "departures": [
+    {
+      "name": "raw_exit_1",
+      "target": [
+        90.0,
+        -1050.0,
+        180.0
+      ],
+      "order": 1,
+      "ready": 0
+    },
+    {
+      "name": "raw_exit_2",
+      "target": [
+        90.0,
+        -1050.0,
+        180.0
+      ],
+      "order": 1,
+      "ready": 0
+    }
+  ],
+  "settings": {
+    "field_body_length_mm": 300.0,
+    "field_body_width_mm": 300.0,
+    "field_margin_mm": 0,
+    "field_edge_margin_mm": 0,
+    "field_lookahead_s": 0.3,
+    "field_reverse_x": 0.0,
+    "field_reverse_y": 0.0,
+    "field_edge_tolerance_mm": 5.0
+  },
+  "estimate_notes": [
+    "板端默认含估算点，需现场逐点核对。"
+  ]
+}

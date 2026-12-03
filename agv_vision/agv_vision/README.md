@@ -23,7 +23,6 @@
 | [yolo_detector.py](yolo_detector.py) | 物料颜色类别检测、检测框过滤及坐标接口，支持 ONNX 或 TensorRT 模型。 |
 | [tensorrt_backend.py](tensorrt_backend.py) | 仅在使用 .engine 时加载的 TensorRT 8.x 固定形状执行后端。 |
 | [material_detector.py](material_detector.py) | 包含颜色表及旧 HSV 检测实现；当前主流程只引用 COLOR_NAMES。 |
-| [turntable_monitor.py](turntable_monitor.py) | 通过帧差和连续稳定帧判断转盘运动或停止。 |
 | [coord_converter.py](coord_converter.py) | 利用内参、畸变和已知物体尺寸，将像素偏移换算为毫米坐标。 |
 | [detection_filter.py](detection_filter.py) | 坐标 EMA 滤波及处理角度环绕的角度滤波。 |
 | [ring_detector.py](ring_detector.py) | 同心圆检测、圆心偏移、几何过滤、颜色和稳定性结果。 |
