@@ -13,7 +13,6 @@ if str(_REPO_ROOT) not in sys.path:
     sys.path.insert(0,str(_REPO_ROOT))
 
 from agv_vision.ring_identity_cache import RingIdentityVision,default_digit_model_dir
-from agv_vision.ring_view_search import SEARCH_ARGUMENTS, add_arguments as add_view_search_arguments
 
 
 from agv_vision.tasks import ring_place_grab as legacy
@@ -128,8 +127,6 @@ class RingProcessTask(legacy.RingPlaceGrabTest):
         else:
             self.target_ring=self.grab_order[self.grab_idx]
             message+=f'；切换环{self.target_ring}'
-        # 看到空环不代表底盘已对齐该环，保留实际完成工位作为粗移参考。
-        self.view_search._reset_missing()
         self._reason=message
         print(message,flush=True)
         self._ros_log(message)
@@ -138,23 +135,13 @@ class RingProcessTask(legacy.RingPlaceGrabTest):
         # 不使用slot_mm，也不以缓存环心替代物料位置。
         if self._consume_step_done('抓取'):
             return
-        search=getattr(self,'view_search',None)
-        if search is not None and (search.pending is not None or search.state in ('FAILED','ERROR','RECOVERY')):
-            self._search_missing_target({})
-            if search.pending is not None or search.state in ('FAILED','ERROR','RECOVERY'):
-                self._check_timeout('抓取')
-                return
         self.last_mm=None
         if not self._waiting_done and self._grab_frame is not None:
             self._last_result=self.detector.process_frame(self._grab_frame)
             self._last_slots=self._detect_slots(self._last_result,self._grab_frame)
             votes=self._check_exposed_grab_digit()
             if votes:
-                # 即使没有物料框，也可通过当前实测环释放粗移后的视觉屏蔽。
                 if self.target_ring not in self._last_slots:
-                    self.view_search._reset_missing()
-                    return
-                if self._search_missing_target(self._last_slots):
                     return
                 self._reason=(f'ring{self.target_ring} digit exposed: '
                               f'{votes}/{self.identity.tracker.confirm_readings}')
@@ -162,17 +149,6 @@ class RingProcessTask(legacy.RingPlaceGrabTest):
                     self._skip_empty_grab()
                 return
         xyz=self._yolo_grab_target(self._grab_frame)
-        if xyz is None and not self._waiting_done:
-            color=self.ring_colors[self.target_ring]
-            target_present=any(item.get('color_id')==color for item in self._materials)
-            if not target_present:
-                if self._search_missing_target({}):
-                    return
-            elif search is not None:
-                search._reset_missing()
-        elif xyz is not None and search is not None:
-            if self._search_missing_target({self.target_ring:xyz[:2]}):
-                return
         if xyz is not None:
             color=self.ring_colors[self.target_ring]
             slot=self.grab_colors.index(color)+1
@@ -194,13 +170,6 @@ class RingProcessTask(legacy.RingPlaceGrabTest):
         tag='放置' if self.phase==legacy.PHASE_PLACE else '抓取'
         if self.phase in (legacy.PHASE_PLACE,legacy.PHASE_GRAB) and self._consume_step_done(tag):
             return self.place_count==len(self.place_order) and self.grab_count==len(self.grab_order)
-        if self.view_search.pending is not None or self.view_search.state in ('FAILED','ERROR','RECOVERY'):
-            self._search_missing_target({})
-            if self.view_search.pending is not None or self.view_search.state in ('FAILED','ERROR','RECOVERY'):
-                self._check_timeout(tag)
-                if self.phase==legacy.PHASE_DONE:
-                    raise RuntimeError('粗加工等待当前件0x43超时，粗移状态阻塞')
-                return False
         if self.phase==legacy.PHASE_PLACE:
             self._last_result=self.detector.process_frame(frame)
             self._last_slots=self._detect_slots(self._last_result,frame)
@@ -291,7 +260,6 @@ class RingProcessTask(legacy.RingPlaceGrabTest):
 
 
 def add_arguments(parser):
-    add_view_search_arguments(parser)
     parser.add_argument('--ring-digit-backend',choices=('cnn','ocr'),default='cnn')
     parser.add_argument('--ring-digit-model-dir',default='')
     parser.add_argument('--ring-confirm-readings',type=int,default=3)
@@ -346,7 +314,7 @@ def main(argv=None):
                             '--positions',*map(str,positions),'--grab-colors',*map(str,colors),
                             '--model',cli.model,'--res',str(cli.res),'--conf',str(cli.conf)])
     for name in ('ring_digit_backend','ring_digit_model_dir','ring_confirm_readings',
-                 'ring_change_readings','ring_cache_sec','ring_digit_interval_sec',*SEARCH_ARGUMENTS):
+                 'ring_change_readings','ring_cache_sec','ring_digit_interval_sec'):
         setattr(args,name,getattr(cli,name))
     ros_pub=None
     enable_ros=(not cli.no_ros) and (cli.ros or legacy.ros_available())

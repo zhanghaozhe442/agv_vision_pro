@@ -60,12 +60,10 @@ PROJECT_DIR = str(package_share())
 
 from agv_vision.ring_detector import RingDetector
 from agv_vision.ring_slot_tracker import RingSlotTracker
-from agv_vision.ring_view_search import RingViewSearch, add_arguments as add_view_search_arguments
-from agv_vision.ring_shift_controller import gate_visual
 from agv_vision.ring_digit_reader import RingDigitReader
 from agv_vision.numbered_ring_tracker import NumberedRingTracker
 from agv_vision.async_ring_identifier import AsyncRingIdentifier, identify_placed_materials
-from agv_vision.yolo_detector import YoloDetector
+from agv_vision.material_detector import create_material_detector
 from agv_vision.coord_converter import CoordConverter
 from agv_vision.detection_filter import EmaFilterAngle
 from agv_vision.tasks.web_view import WebViewer, display_available
@@ -178,12 +176,7 @@ def parse_args(argv):
                    help='内置浏览器预览端口，0=关闭 (默认 %(default)s)')
     p.add_argument('--headless', '--no-gui', action='store_true',
                    help='无窗口运行，按键从终端读取；未设置 DISPLAY 时自动开启')
-    add_view_search_arguments(p)
     args = p.parse_args(argv)
-    try:
-        RingViewSearch.from_args(args)
-    except ValueError as error:
-        p.error(str(error))
     args.headless = args.headless or not display_available()
     if (args.colors is None) != (args.positions is None):
         p.error('--colors 与 --positions 必须同时指定')
@@ -391,7 +384,6 @@ class RingPlaceGrabTest:
         self.dz_frames_required = max(1, args.dz_frames)
         self._dz_count = 0
         self._waiting_done = False
-        self.view_search = RingViewSearch.from_args(args)
 
         # 集成模式接收 ROS 图像和共享协议；独立测试仍自行打开相机。
         if protocol is not None:
@@ -437,7 +429,7 @@ class RingPlaceGrabTest:
         })
         self.detector.set_center(self.width // 2, self.height // 2)
 
-        self.material_detector = YoloDetector(
+        self.material_detector = create_material_detector(
             model_path=args.model, conf=args.conf, iou=args.iou,
             center_x=self.converter.cx, center_y=self.converter.cy,
         )
@@ -677,9 +669,6 @@ class RingPlaceGrabTest:
 
     # ---------------- 阶段 ----------------
 
-    def _search_missing_target(self, slot_mm):
-        return gate_visual(self,self.target_ring,slot_mm,self.stm32,self._waiting_done)
-
     def _consume_step_done(self, tag):
         if not self.stm32.is_crane_done:
             return False
@@ -687,10 +676,6 @@ class RingPlaceGrabTest:
             self.stm32.is_crane_done = False
             self._ros_log(f'忽略当前{tag}尚未开始时的旧0x43')
             return False
-        search = getattr(self, 'view_search', None)
-        if search is not None and search.pending is not None:
-            # 明确拒绝应先结束旧粗移占用，再记录本件真实完成工位。
-            self._search_missing_target({})
         self._ros_log(f'RX crane_done -> {tag}环{self.target_ring} 完毕')
         self._on_step_done(tag)
         return True
@@ -698,9 +683,6 @@ class RingPlaceGrabTest:
     def step_place(self, result, slot_mm):
         """首次成功发送0x31即开始本件，持续发坐标，收到0x43后i++。"""
         if self._consume_step_done('放置'):
-            return
-        if self._search_missing_target(slot_mm):
-            self._check_timeout('放置')
             return
         target_sent = self._stream_align(result, slot_mm)
 
@@ -718,8 +700,6 @@ class RingPlaceGrabTest:
     def step_grab(self, result, slot_mm):
         """抓取阶段: 按任务码环位顺序发送0x33坐标，收到0x43后切换。"""
         if self._consume_step_done('抓取'):
-            return
-        if self._search_missing_target(slot_mm):
             return
 
         target = slot_mm.get(self.target_ring)
@@ -759,8 +739,6 @@ class RingPlaceGrabTest:
 
     def _on_step_done(self, tag):
         """收到0x43才推进下标；放置和抓回分别遵循各自配置的环位顺序。"""
-        if getattr(self, 'view_search', None) is not None:
-            self.view_search.record_completion(self.target_ring)
         self.stm32.is_crane_done = False
         self._waiting_done = False
         self._send_t0 = None
@@ -810,13 +788,6 @@ class RingPlaceGrabTest:
         self._dz_count = 0
 
     def restart(self):
-        if getattr(self, 'view_search', None) is not None:
-            if self.view_search.pending is not None or self.view_search._request_id is not None:
-                self.view_search.reset()
-                self._reason = self.view_search.reason
-                print('环间粗移待人工停车/取消确认，保留当前任务进度')
-                return
-            self.view_search.reset()
         self._placed_rings = set()
         self.phase = PHASE_PLACE
         self.place_count = self.grab_count = 0

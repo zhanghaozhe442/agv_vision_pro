@@ -34,3 +34,29 @@ task:
   qr_min_consecutive: 2                   # 扫码连续确认帧数
   qr_search_step_mm: 50                   # 扫码搜索微调步长 (mm)
   qr_search_max: 10                       # 扫码搜索最大次数
+
+material_vision:
+  detector_mode: "yolo"                   # 物料识别模式: yolo (默认) / hsv
+  hsv_min_area: 800                       # HSV 模式最小轮廓面积
+  hsv_max_area: 80000                     # HSV 模式最大轮廓面积
+  hsv_ranges:                             # HSV 各颜色阈值 [[H_min,S_min,V_min], [H_max,S_max,V_max]]
+    red:                                  # 1=红 (跨0度两段)
+      - [[0, 80, 80], [10, 255, 255]]
+      - [[156, 80, 80], [180, 255, 255]]
+    yellow:                               # 2=黄
+      - [[15, 80, 80], [35, 255, 255]]
+    blue:                                 # 3=蓝
+      - [[95, 165, 56], [115, 255, 255]]
+    green:                                # 4=绿
+      - [[35, 50, 50], [85, 255, 255]]
+    black:                                # 5=黑
+      - [[0, 0, 0], [180, 120, 90]]
+    lightblue:                            # 6=浅蓝
+      - [[95, 127, 198], [125, 255, 255]]
+  hsv_morph:                              # HSV 形态学参数 (open/close 迭代次数, kernel 核大小)
+    red: {open: 2, close: 2, kernel: 5}
+    yellow: {open: 2, close: 2, kernel: 5}
+    blue: {open: 2, close: 2, kernel: 5}
+    green: {open: 2, close: 2, kernel: 5}
+    black: {open: 3, close: 3, kernel: 5}
+    lightblue: {open: 2, close: 2, kernel: 5}

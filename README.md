@@ -4,6 +4,7 @@
 
 ```text
 src/
+├── start_stm32_debug.sh        # 一键启动 STM32 Qt 调参上位机（默认 BLE，支持 sim 离线仿真）
 ├── agv_interfaces/             # ament_cmake：自定义消息
 │   ├── CMakeLists.txt
 │   ├── package.xml
@@ -15,11 +16,14 @@ src/
 │   ├── resource/agv_vision
 │   ├── agv_vision/
 │   │   ├── *_node*.py
-│   │   ├── tasks/             # 正式作业模块，不再从 test/ 加载
+│   │   ├── hsv_tuner.py       # HSV 实时调参工具（按 s 写回 agv_runtime.yaml）
+│   │   ├── tasks/             # 正式模块化作业脚本，可被主状态机调用也可单独调试
 │   │   └── web_preview.html
 │   ├── launch/
 │   ├── config/agv_runtime.yaml
 │   ├── models/                # YOLO、数字 CNN、OCR、WeChat 扫码模型
+│   ├── stm32_debug/           # STM32 Qt 调参上位机（BLE/USB/离线仿真）
+│   ├── deprecated_logic/      # 废弃逻辑归档（由动到静、环间粗移等）
 │   └── test/                  # 离线回归测试
 ├── rcs_imu/                    # ament_cmake：LPMS IMU 驱动
 │   ├── CMakeLists.txt
@@ -40,6 +44,16 @@ src/
     ├── launch/
     └── test/
 ```
+
+## 近期核心变更（协作者同步）
+
+1. **删除由动到静逻辑**：移除早期转盘帧差“由动到静”等待逻辑，现检测到目标色即逐帧发送坐标；旧实现归档至 [turntable_monitor.py](agv_vision/deprecated_logic/turntable_monitor.py)。
+2. **删除环间微调（底盘粗移）逻辑**：粗加工区与暂存区 1/2/3 环切换已改为下位机直接解算云台移动，移除各任务中的 `ring_shift_controller` 调用；旧代码与测试归档至 [deprecated_logic](agv_vision/deprecated_logic/README.md)。
+3. **修复内参距离计算误差**：修复了像素到物理坐标换算时随中心距离增大导致误差变大的问题（见 [coord_converter.py](agv_vision/agv_vision/coord_converter.py)）。
+4. **死区未改**：各工位的视觉死区参数（`dz_center`、`dz_size`、`dz_frames`）保持原样未做改动。
+5. **增加 Qt 调参上位机**：集成 STM32 调参/跑点/四状态机/离线仿真面板至 [stm32_debug](agv_vision/stm32_debug/README.md)，默认走 BLE（不占用 NX 视觉串口），并提供根目录一键脚本 [start_stm32_debug.sh](start_stm32_debug.sh)。
+6. **增加 IMU 接口**：集成 `rcs_imu` 与 `rcs_location`，提供独立启动入口 `imu_serial.launch.py` 及完整视觉入口参数 `enable_imu:=true`。
+7. **增加 HSV 备用模式与实时调参**：默认仍使用 YOLO；若赛场临时更换物体，可在 [agv_runtime.yaml](agv_vision/config/agv_runtime.yaml) 将 `material_vision.detector_mode` 改为 `"hsv"`，并用 [hsv_tuner.py](agv_vision/agv_vision/hsv_tuner.py) 实时调参保存。
 
 ## 构建
 
@@ -82,7 +96,26 @@ ros2 run agv_vision web_preview --port 8080
 ros2 topic pub --once /task/manual_arrive std_msgs/msg/Bool '{data: true}'
 ```
 
-STM32 调参面板提供独立入口 `ros2 run agv_vision stm32_debug`，默认使用 BLE。安装面板依赖和通过 SSH 调试车载 NX 的步骤见 [STM32 调参面板与 NX 远程调试](agv_vision/stm32_debug/README.md)。
+STM32 Qt 调参上位机提供根目录一键脚本（自动初始化 conda/venv 依赖及 `AGV_STM32_ROOT`），也支持 `ros2 run agv_vision stm32_debug`：
+
+```bash
+./start_stm32_debug.sh                # 通用调参面板 (BLE，不占用视觉串口)
+./start_stm32_debug.sh mission        # 跑点与全流程面板 (BLE)
+./start_stm32_debug.sh action         # 四状态机调参面板 (BLE)
+./start_stm32_debug.sh sim            # 跑点离线仿真
+```
+
+详细接线与通过 SSH 远程调试车载 NX 的步骤见 [STM32 调参面板与 NX 远程调试](agv_vision/stm32_debug/README.md)。
+
+### HSV 实时调参（备用模式）
+
+默认在 [agv_runtime.yaml](agv_vision/config/agv_runtime.yaml) 中使用 `detector_mode: "yolo"`。若临时更换物料需要改用 HSV，先运行实时调参工具（按 `s` 可直接写回配置），再将 `detector_mode` 改为 `"hsv"`：
+
+```bash
+ros2 run agv_vision hsv_tuner --camera 2 --color blue
+```
+
+### 独立 IMU 接口
 
 独立 IMU 入口默认只读取及解算，不向 STM32 转发：
 
@@ -90,6 +123,19 @@ STM32 调参面板提供独立入口 `ros2 run agv_vision stm32_debug`，默认�
 ros2 launch agv_vision imu_serial.launch.py imu_port:=/dev/ttyUSB1
 # 完整视觉入口也可追加 enable_imu:=true imu_port:=/dev/ttyUSB1
 ```
+
+## 模块化任务脚本路径（主状态机 / 单独调试通用）
+
+以下作业模块**既可由主状态机 [task_manager_node_manual.py](agv_vision/agv_vision/task_manager_node_manual.py) 自动调用，也可单独运行进行单工位/单阶段实车或离线调试**：
+
+| 模块 | 路径 | 单独调试示例 |
+| --- | --- | --- |
+| 转盘抓取 | [agv_vision/agv_vision/tasks/turntable_grab.py](agv_vision/agv_vision/tasks/turntable_grab.py) | `python3 -m agv_vision.tasks.turntable_grab --camera 2` |
+| 粗加工放置与抓回 | [agv_vision/agv_vision/tasks/ring_place_grab.py](agv_vision/agv_vision/tasks/ring_place_grab.py) | `python3 -m agv_vision.tasks.ring_place_grab --camera 2` |
+| 粗加工（数字缓存 + YOLO） | [agv_vision/agv_vision/ring_process_task.py](agv_vision/agv_vision/ring_process_task.py) | `ros2 run agv_vision ring_process_cached_test --camera 2` |
+| 码垛放置 | [agv_vision/agv_vision/tasks/stack_place.py](agv_vision/agv_vision/tasks/stack_place.py) | `python3 -m agv_vision.tasks.stack_place --camera 2` |
+| 暂存区单环放置 | [agv_vision/agv_vision/tasks/ring_place.py](agv_vision/agv_vision/tasks/ring_place.py) | `python3 -m agv_vision.tasks.ring_place --camera 2` |
+| 通用相机工具 | [agv_vision/agv_vision/tasks/camera_utils.py](agv_vision/agv_vision/tasks/camera_utils.py) | 供上述模块复用 |
 
 ## 文件迁移与配置
 

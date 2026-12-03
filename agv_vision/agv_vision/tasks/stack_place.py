@@ -25,7 +25,6 @@ import time
 from agv_vision.paths import package_share, snapshot_dir, yolo_model_path
 SCRIPT_DIR = snapshot_dir()
 PROJECT_DIR = package_share()
-from agv_vision.ring_shift_controller import RingShiftController, gate_visual, add_arguments as add_shift_arguments
 COLORS = {1: 'red', 2: 'yellow', 3: 'blue', 4: 'green',
           5: 'black', 6: 'lightblue'}
 INTRINSICS = {
@@ -80,14 +79,9 @@ def parse_args(argv=None, *, integrated=False):
     ros.add_argument('--no-ros', action='store_true', help='禁用ROS2串口日志')
     p.add_argument('--ros-topic', default='/stack_place/serial_log',
                    help='串口收发日志话题，std_msgs/String (默认 %(default)s)')
-    add_shift_arguments(p)
     p.add_argument('--first-round-positions', nargs=3, type=int, choices=(1,2,3),
                    help='必填：与第一轮实际颜色逐项对应的环号，决定1→2→3底块颜色及粗移目标')
     args = p.parse_args(argv)
-    try:
-        RingShiftController.from_args(args, zone=4)
-    except ValueError as error:
-        p.error(str(error))
     if args.first_round_positions is not None:
         if sorted(args.first_round_positions) != [1,2,3] or args.first_round_colors is None:
             p.error('第一层环位必须与颜色对应且为1/2/3排列')
@@ -226,7 +220,6 @@ class StackPlaceFlow:
         self.disconnected_at = None
         self.next_connect_at = None
         self.pending_done = False
-        self.view_search = RingShiftController.from_args(args,zone=4)
 
     @property
     def placement(self):
@@ -315,10 +308,6 @@ class StackPlaceFlow:
         if self.phase == 'WAIT_SERIAL':
             self._try_reconnect()
             return
-        if self.view_search.pending is not None or self.view_search.state in ('FAILED','ERROR','RECOVERY'):
-            gate_visual(self,self.target_ring,{},self.protocol,True)
-            if self.view_search.pending is not None or self.view_search.state in ('FAILED','ERROR','RECOVERY'):
-                return
         if not self.protocol.is_connected:
             self._wait_for_serial('serial disconnected')
             self._try_reconnect()
@@ -326,7 +315,6 @@ class StackPlaceFlow:
         if self.phase == 'WAIT_DONE':
             if self.protocol.is_crane_done:
                 self.protocol.is_crane_done = False
-                self.view_search.record_completion(self.target_ring)
                 self.emit('[RX 0x43] placement=%d color=%s slot=%d ring=%d complete' %
                           (self.placement, COLORS[self.color], self.slot, self.target_ring))
                 self.index += 1
@@ -355,9 +343,6 @@ class StackPlaceFlow:
             self.yaw_filter.reset()
             self.yaw_angle = 0.0
         same_color = [(m, xyz) for m, xyz in candidates if m.get('color_id') == self.color]
-        visible = {self.target_ring: True} if len(same_color) else {}
-        if gate_visual(self,self.target_ring,visible,self.protocol,waiting):
-            return
         if len(same_color) != 1:
             self.reject(('ring=%d: no matching base block' if not same_color else
                          'ring=%d: multiple same-color blocks; restrict --roi') % self.target_ring)
@@ -429,7 +414,7 @@ class StackPlaceTask(StackPlaceFlow):
 
     def __init__(self, args, protocol, ros_pub=None):
         from agv_vision.coord_converter import CoordConverter
-        from agv_vision.yolo_detector import YoloDetector
+        from agv_vision.material_detector import create_material_detector
         from agv_vision.ring_detector import RingDetector
 
         super().__init__(args, protocol, serial_log=ros_pub.publish if ros_pub else None)
@@ -442,7 +427,7 @@ class StackPlaceTask(StackPlaceFlow):
         self.converter = CoordConverter(
             fx=k['fx'], fy=k['fy'], cx=k['cx'], cy=k['cy'], dist_coeffs=k['dist'],
             material_diameter_mm=args.diameter_mm)
-        self.detector = YoloDetector(
+        self.detector = create_material_detector(
             model_path=args.model, conf=args.conf, iou=args.iou,
             center_x=self.converter.cx, center_y=self.converter.cy,
             roi=args.roi, min_area=args.min_area)
@@ -502,14 +487,15 @@ def run(args):
         flow = None
         if not args.preview_only:
             from agv_vision.coord_converter import CoordConverter
-            from agv_vision.yolo_detector import YoloDetector
+            from agv_vision.material_detector import create_material_detector
             from agv_vision.ring_detector import RingDetector
             k = INTRINSICS[args.res]
             converter = CoordConverter(fx=k['fx'], fy=k['fy'], cx=k['cx'], cy=k['cy'],
                                        dist_coeffs=k['dist'], material_diameter_mm=args.diameter_mm)
-            detector = YoloDetector(model_path=args.model, conf=args.conf, iou=args.iou,
-                                    center_x=converter.cx, center_y=converter.cy,
-                                    roi=args.roi, min_area=args.min_area)
+            detector = create_material_detector(
+                model_path=args.model, conf=args.conf, iou=args.iou,
+                center_x=converter.cx, center_y=converter.cy,
+                roi=args.roi, min_area=args.min_area)
             scale = width / 640.0
             hough_scale = max(0.25, min(1.0, float(getattr(args, 'hough_scale', 0.5))))
             ring_detector = RingDetector({

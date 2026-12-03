@@ -55,7 +55,6 @@ PROJECT_DIR = str(package_share())
 
 from agv_vision.ring_detector import RingDetector
 from agv_vision.ring_identity_cache import RingIdentityVision
-from agv_vision.ring_shift_controller import RingShiftController, gate_visual, add_arguments as add_shift_arguments
 from agv_vision.coord_converter import CoordConverter
 from agv_vision.detection_filter import EmaFilterAngle
 from agv_vision.tasks.ring_protocol import RingSTM32Protocol as STM32Protocol
@@ -153,12 +152,7 @@ def parse_args(argv):
                    help='浏览器端口, 0=关闭 (默认 8080)')
     p.add_argument('--no-window', action='store_true',
                    help='禁用本地窗口, 只保留浏览器画面')
-    add_shift_arguments(p)
     args = p.parse_args(argv)
-    try:
-        RingShiftController.from_args(args, zone=4)
-    except ValueError as error:
-        p.error(str(error))
     args.port = args.port or args.port_opt
     scale = args.res / 640.0
     if args.min_radius is None:
@@ -298,7 +292,6 @@ class RingPlaceTest:
         if sorted(self.ring_seq) != [1, 2, 3]:
             raise ValueError('暂存环位顺序必须为 1/2/3 的排列')
         self.ring_idx = 0
-        self.view_search = RingShiftController.from_args(args, zone=4)
         self.target_ring = self.ring_seq[0]
         self.phase = PHASE_ALIGN
         self.place_count = 0
@@ -466,18 +459,12 @@ class RingPlaceTest:
             self.stm32.is_crane_done = False
             self._ros_log('忽略当前件尚未发送0x31时的旧0x43')
             return False
-        search = getattr(self, 'view_search', None)
-        if search is not None and search.pending is not None:
-            # 先结算已到达的0x24拒绝，避免旧pending阻止记录真实完成工位。
-            gate_visual(self, self.target_ring, {}, self.stm32, True)
         self._ros_log(f'RX crane_done -> ring{self.target_ring} done')
         self._on_place_done()
         return True
 
     def step_align(self, result, slot_mm):
         if self._consume_place_done():
-            return
-        if gate_visual(self,self.target_ring,slot_mm,self.stm32,self._place_sent):
             return
         yaw_angle = result.get('yaw_angle')
         # 单环/丢环时的默认0不是有效角度测量, 不混入EMA历史。
@@ -528,8 +515,6 @@ class RingPlaceTest:
                 self.phase = PHASE_DONE
 
     def _on_place_done(self):
-        if getattr(self,'view_search',None) is not None:
-            self.view_search.record_completion(self.target_ring)
         self.stm32.is_crane_done = False
         self._place_sent = False
         self._send_t0 = None
@@ -552,13 +537,6 @@ class RingPlaceTest:
         print(f'➡️  切换到环{self.target_ring} (持续发送0x31，收到0x43后切环)')
 
     def restart(self):
-        if getattr(self,'view_search',None) is not None:
-            if self.view_search.pending is not None or self.view_search._request_id is not None:
-                self.view_search.reset()
-                self._reason = self.view_search.reason
-                print('环间粗移待人工停车/取消确认，保留当前任务进度')
-                return
-            self.view_search.reset()
         self.place_count = 0
         self.ring_idx = 0
         self.target_ring = self.ring_seq[0]
@@ -577,13 +555,6 @@ class RingPlaceTest:
         """按本文件的环位顺序完成整段暂存放置。"""
         if self.phase == PHASE_ALIGN and self._consume_place_done():
             return self.place_count == len(self.ring_seq)
-        if self.view_search.pending is not None or self.view_search.state in ('FAILED','ERROR','RECOVERY'):
-            gate_visual(self,self.target_ring,{},self.stm32,True)
-            if self.view_search.pending is not None or self.view_search.state in ('FAILED','ERROR','RECOVERY'):
-                if (self.args.timeout > 0 and self._send_t0 is not None
-                        and time.time() - self._send_t0 > self.args.timeout):
-                    raise RuntimeError('暂存区等待当前件0x43超时，粗移状态阻塞')
-                return False
         if self.phase == PHASE_ALIGN:
             result = self.detector.process_frame(frame)
             self.step_align(result, self._detect_slots(result, frame))

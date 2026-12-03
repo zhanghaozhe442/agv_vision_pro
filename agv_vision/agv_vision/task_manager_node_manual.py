@@ -49,7 +49,6 @@ from rclpy.node import Node
 from sensor_msgs.msg import Image
 from std_msgs.msg import Bool, String
 from agv_vision.ring_shift_protocol import RingShiftBridgeMixin
-from agv_vision.ring_shift_controller import gate_visual, SEARCH_ARGUMENTS, SHIFT_DEFAULTS
 from agv_vision.runtime_config import get_section
 from agv_vision.image_bridge import ImageBridge
 
@@ -376,7 +375,6 @@ class TaskManagerNodeManual(HeartbeatTaskMixin, Node):
             'show_debug': True,
         }
         defaults.update(ring_vision_cfg)
-        defaults.update(SHIFT_DEFAULTS)
         defaults.update(HEARTBEAT_DEFAULTS)
         defaults.update(SCREEN_START_DEFAULTS)
         for name, default in defaults.items():
@@ -400,8 +398,7 @@ class TaskManagerNodeManual(HeartbeatTaskMixin, Node):
         self.show_debug = bool(self.get_parameter('show_debug').value)
         self.ring_vision_config = {name: self.get_parameter(name).value for name in (
             'ring_digit_backend', 'ring_digit_model_dir', 'ring_confirm_readings',
-            'ring_change_readings', 'ring_cache_sec', 'ring_digit_interval_sec',
-            *SEARCH_ARGUMENTS)}
+            'ring_change_readings', 'ring_cache_sec', 'ring_digit_interval_sec')}
         if self.show_debug and not (os.environ.get('DISPLAY') or os.environ.get('WAYLAND_DISPLAY')):
             self.show_debug = False
             self.get_logger().info('无桌面显示环境，仅发布 /material_detect/processed_image')
@@ -525,7 +522,7 @@ class TaskManagerNodeManual(HeartbeatTaskMixin, Node):
             detector, _ = future.result()
         except Exception:
             return
-        if detector.backend == 'tensorrt':
+        if getattr(detector, 'backend', None) == 'tensorrt':
             detector.net.close()
 
     @staticmethod
@@ -534,13 +531,13 @@ class TaskManagerNodeManual(HeartbeatTaskMixin, Node):
         started = time.monotonic()
         detector = None
         try:
-            from agv_vision.yolo_detector import YoloDetector
-            detector = YoloDetector(model_path=model_path)
-            size = detector.input_size
+            from agv_vision.material_detector import create_material_detector
+            detector = create_material_detector(model_path=model_path)
+            size = getattr(detector, 'input_size', 480)
             detector.detect_all(np.zeros((size, size, 3), dtype=np.uint8))
         except Exception as error:
             try:
-                if detector is not None and detector.backend == 'tensorrt':
+                if detector is not None and getattr(detector, 'backend', None) == 'tensorrt':
                     detector.net.close()
             finally:
                 future.set_exception(error)
@@ -592,20 +589,6 @@ class TaskManagerNodeManual(HeartbeatTaskMixin, Node):
         """ROS /task/cmd 话题字符串触发"""
         raw = msg.data.strip()
         cmd = raw.lower()
-        if cmd == 'ring_shift_recover':
-            flow = self.flow
-            controller = getattr(flow, 'view_search', None)
-            if controller is not None:
-                if not controller.manual_recovery(self.protocol):
-                    self.get_logger().warn('粗移恢复未确认：等待串口连接')
-                    return
-                self._consumed_frame = self._frame_number
-                self.protocol.ring_shift_channel.done_stamp_ns = self.get_clock().now().nanoseconds
-                identity = getattr(flow, 'identity', None)
-                if identity is not None:
-                    identity.reset()
-                self.get_logger().warn('操作员已确认粗移停车/取消，清理旧请求；等待新图像')
-            return
         if cmd in ('next', 'arrive', 'reach', 'step', 'ok', 'go', '1'):
             self.trigger_manual_arrive(source=f"ROS指令 /task/cmd '{cmd}'")
         elif cmd in ('fallback', 'skip_qr', 'use_fixed') and self.state == STATE_GOTO_QR:
@@ -966,7 +949,7 @@ class TaskManagerNodeManual(HeartbeatTaskMixin, Node):
                 detector, elapsed = future.result()
             except Exception as error:
                 raise RuntimeError(f'YOLO 预加载/预热失败: {error}') from error
-            if os.path.realpath(detector.model_path) != os.path.realpath(model):
+            if getattr(detector, 'model_path', None) is not None and os.path.realpath(detector.model_path) != os.path.realpath(model):
                 raise RuntimeError('YOLO 模型路径已改变，请重启节点以重新预加载')
             self.get_logger().info(f'复用已预热 YOLO 模型 (后台准备耗时 {elapsed:.2f}s)')
         self._pending_stage = None
@@ -1058,22 +1041,6 @@ class TaskManagerNodeManual(HeartbeatTaskMixin, Node):
         self._send_navigate(zone)
 
     def _step_stage(self):
-        flow = self.flow
-        controller = getattr(flow, 'view_search', None)
-        if controller is not None and (
-            controller.pending is not None or controller.state in ('FAILED', 'ERROR', 'RECOVERY')
-        ):
-            gate_visual(flow, getattr(flow, 'target_ring', None), {}, self.protocol, True)
-            if getattr(controller, 'resumed', False):
-                self._consumed_frame = self._frame_number
-                if callable(getattr(self, 'get_clock', None)):
-                    self.protocol.ring_shift_channel.done_stamp_ns = self.get_clock().now().nanoseconds
-                self._publish_status(controller.reason)
-                return
-            if controller.pending is not None or controller.state in ('FAILED', 'ERROR', 'RECOVERY'):
-                self._consumed_frame = self._frame_number
-                self._publish_status(controller.reason)
-                return
         if self._current_frame is None or self._consumed_frame == self._frame_number:
             received_at = getattr(self, '_last_frame_time', None)
             if (self._current_frame is None or received_at is None

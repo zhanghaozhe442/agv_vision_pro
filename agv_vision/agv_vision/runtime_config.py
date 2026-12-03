@@ -39,6 +39,27 @@ _FALLBACK_CONFIG = {
         'qr_search_step_mm': 50,
         'qr_search_max': 10,
     },
+    'material_vision': {
+        'detector_mode': 'yolo',
+        'hsv_min_area': 800,
+        'hsv_max_area': 80000,
+        'hsv_ranges': {
+            'red': [[[0, 80, 80], [10, 255, 255]], [[156, 80, 80], [180, 255, 255]]],
+            'yellow': [[[15, 80, 80], [35, 255, 255]]],
+            'blue': [[[95, 165, 56], [115, 255, 255]]],
+            'green': [[[35, 50, 50], [85, 255, 255]]],
+            'black': [[[0, 0, 0], [180, 120, 90]]],
+            'lightblue': [[[95, 127, 198], [125, 255, 255]]],
+        },
+        'hsv_morph': {
+            'red': {'open': 2, 'close': 2, 'kernel': 5},
+            'yellow': {'open': 2, 'close': 2, 'kernel': 5},
+            'blue': {'open': 2, 'close': 2, 'kernel': 5},
+            'green': {'open': 2, 'close': 2, 'kernel': 5},
+            'black': {'open': 3, 'close': 3, 'kernel': 5},
+            'lightblue': {'open': 2, 'close': 2, 'kernel': 5},
+        },
+    },
 }
 
 

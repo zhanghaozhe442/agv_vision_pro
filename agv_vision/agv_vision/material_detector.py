@@ -17,6 +17,8 @@ import cv2
 import numpy as np
 import math
 
+from agv_vision.runtime_config import get_section
+
 
 # 颜色编号 → 名称
 COLOR_NAMES = {
@@ -200,6 +202,7 @@ class MaterialDetector:
 
     def __init__(self, config=None):
         cfg = config or {}
+        rt = get_section('material_vision')
 
         # 画面中心 (用于计算偏移)
         self.center_x = cfg.get('center_x', 320)
@@ -209,51 +212,67 @@ class MaterialDetector:
         self.roi = cfg.get('roi', None)
 
         # 轮廓面积阈值
-        self.min_area = cfg.get('min_area', 800)
-        self.max_area = cfg.get('max_area', 80000)
+        self.min_area = cfg.get('min_area', rt.get('hsv_min_area', 800))
+        self.max_area = cfg.get('max_area', rt.get('hsv_max_area', 80000))
 
         # 形态学核
         self.kernel_small = np.ones((3, 3), np.uint8)
         self.kernel_med = np.ones((5, 5), np.uint8)
 
-        # HSV 颜色范围 (每种颜色可以有多个范围)
-        self.hsv_ranges = {
-            # 1=红 (红色在HSV中跨0度，需要两段)
+        # HSV 颜色范围 (优先使用 config/agv_runtime.yaml 中的 material_vision.hsv_ranges)
+        default_ranges = {
             1: [
                 (np.array([0, 80, 80]), np.array([10, 255, 255])),
                 (np.array([156, 80, 80]), np.array([180, 255, 255])),
             ],
-            # 2=黄
-            # 2: [
-            #     (np.array([15, 80, 80]), np.array([35, 255, 255])),
-            # ],
-            # 3=蓝
+            2: [
+                (np.array([15, 80, 80]), np.array([35, 255, 255])),
+            ],
             3: [
                 (np.array([95, 165, 56]), np.array([115, 255, 255])),
             ],
-            # 4=绿
             4: [
                 (np.array([35, 50, 50]), np.array([85, 255, 255])),
             ],
-            # 5=黑 (低饱和 + 低亮度)
-            #5: [
-           #     (np.array([0, 64, 52]), np.array([180, 131, 140])),
-            #],
-            # 6=浅蓝 (高亮度 + 中等饱和度)
+            5: [
+                (np.array([0, 0, 0]), np.array([180, 120, 90])),
+            ],
             6: [
                 (np.array([95, 127, 198]), np.array([125, 255, 255])),
             ],
         }
+        self.hsv_ranges = {}
+        cfg_ranges = cfg.get('hsv_ranges', rt.get('hsv_ranges', {}))
+        for cid, cname in COLOR_NAMES.items():
+            raw_list = cfg_ranges.get(cname) if isinstance(cfg_ranges, dict) else None
+            if raw_list is None and isinstance(cfg_ranges, dict):
+                raw_list = cfg_ranges.get(cid)
+            if raw_list:
+                self.hsv_ranges[cid] = [
+                    (np.array(lo, dtype=np.uint8), np.array(hi, dtype=np.uint8))
+                    for lo, hi in raw_list
+                ]
+            elif cid in default_ranges:
+                self.hsv_ranges[cid] = default_ranges[cid]
 
-        # 每种颜色形态学参数 (有些颜色需要更激进的去噪)
-        self.morph_params = {
-            1: {'open': 2, 'close': 2},  # 红
-            2: {'open': 2, 'close': 2},  # 黄
-            3: {'open': 2, 'close': 2},  # 蓝
-            4: {'open': 2, 'close': 2},  # 绿
-            5: {'open': 3, 'close': 3},  # 黑 (噪声多，加强去噪)
-            6: {'open': 2, 'close': 2},  # 浅蓝
+        # 每种颜色形态学参数
+        default_morph = {
+            1: {'open': 2, 'close': 2, 'kernel': 5},
+            2: {'open': 2, 'close': 2, 'kernel': 5},
+            3: {'open': 2, 'close': 2, 'kernel': 5},
+            4: {'open': 2, 'close': 2, 'kernel': 5},
+            5: {'open': 3, 'close': 3, 'kernel': 5},
+            6: {'open': 2, 'close': 2, 'kernel': 5},
         }
+        self.morph_params = {}
+        cfg_morph = cfg.get('hsv_morph', rt.get('hsv_morph', {}))
+        for cid, cname in COLOR_NAMES.items():
+            m = (cfg_morph.get(cname) if isinstance(cfg_morph, dict) else None) or default_morph[cid]
+            self.morph_params[cid] = {
+                'open': int(m.get('open', 2)),
+                'close': int(m.get('close', 2)),
+                'kernel': int(m.get('kernel', 5)),
+            }
 
         # 槽位跟踪配置
         self.slot_match_dist = cfg.get('slot_match_dist', 90.0)
@@ -351,6 +370,8 @@ class MaterialDetector:
                 offset_y = cy - self.center_y
                 dist = math.sqrt(offset_x**2 + offset_y**2)
 
+                bx, by, bw, bh = cv2.boundingRect(contour)
+                x1, y1 = float(bx + roi_x), float(by + roi_y)
                 all_materials.append({
                     'color_id': color_id,
                     'color_name': COLOR_NAMES.get(color_id, 'unknown'),
@@ -361,6 +382,8 @@ class MaterialDetector:
                     'offset_y': float(offset_y),
                     'distance': float(dist),
                     'contour': contour,
+                    'box': (x1, y1, x1 + float(bw), y1 + float(bh)),
+                    'conf': 1.0,
                 })
 
                 # 标记已使用区域 (以质心为圆心画圆)
@@ -438,6 +461,8 @@ class MaterialDetector:
             offset_y = cy - self.center_y
             dist = math.sqrt(offset_x**2 + offset_y**2)
 
+            bx, by, bw, bh = cv2.boundingRect(contour)
+            x1, y1 = float(bx + roi_x), float(by + roi_y)
             results.append({
                 'color_id': target_color_id,
                 'color_name': COLOR_NAMES.get(target_color_id, 'unknown'),
@@ -448,6 +473,8 @@ class MaterialDetector:
                 'offset_y': float(offset_y),
                 'distance': float(dist),
                 'contour': contour,
+                'box': (x1, y1, x1 + float(bw), y1 + float(bh)),
+                'conf': 1.0,
             })
 
         return results
@@ -495,6 +522,20 @@ class MaterialDetector:
             size_endpoints=((float(_x), cy), (float(_x + w_px), cy)),
         )
 
+    def box_width_to_mm(self, box, converter):
+        """与 YoloDetector.box_width_to_mm 接口保持一致，便于 YOLO/HSV 切换。"""
+        if box is None:
+            return None
+        x1, y1, x2, y2 = box
+        w_px = float(x2 - x1)
+        if w_px < 1.0:
+            return None
+        cx = (x1 + x2) / 2.0
+        cy = (y1 + y2) / 2.0
+        return converter.material_pixel_to_mm(
+            cx, cy, w_px, size_endpoints=((float(x1), cy), (float(x2), cy))
+        )
+
     def _get_color_mask(self, hsv, color_id):
         """获取指定颜色的二值蒙版"""
         ranges = self.hsv_ranges.get(color_id)
@@ -507,8 +548,11 @@ class MaterialDetector:
             mask = cv2.bitwise_or(mask, m)
 
         # 形态学处理
-        mp = self.morph_params.get(color_id, {'open': 2, 'close': 2})
-        kernel = self.kernel_med if mp['open'] >= 3 else self.kernel_small
+        mp = self.morph_params.get(color_id, {'open': 2, 'close': 2, 'kernel': 5})
+        ksize = max(1, int(mp.get('kernel', 5)))
+        if ksize % 2 == 0:
+            ksize += 1
+        kernel = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (ksize, ksize))
 
         if mp['open'] > 0:
             mask = cv2.morphologyEx(mask, cv2.MORPH_OPEN, kernel, iterations=mp['open'])
@@ -628,3 +672,46 @@ class MaterialDetector:
                          (ccx, ccy),
                          (int(round(mat['cx'])), int(round(mat['cy']))),
                          (0, 255, 255), 2)
+
+
+def get_material_detector_mode(mode=None):
+    """返回物料检测模式 ('yolo' 或 'hsv')，默认读取 config/agv_runtime.yaml。"""
+    selected = mode if mode is not None else get_section('material_vision').get('detector_mode', 'yolo')
+    normalized = str(selected or 'yolo').strip().lower()
+    if normalized not in ('yolo', 'hsv'):
+        raise ValueError(f'未知物料识别模式: {selected!r}，仅支持 yolo / hsv')
+    return normalized
+
+
+def create_material_detector(
+    *,
+    mode=None,
+    model_path=None,
+    conf=0.25,
+    iou=0.45,
+    center_x=320,
+    center_y=240,
+    roi=None,
+    min_area=800,
+    backend=None,
+):
+    """按配置创建物料检测器：默认 yolo，agv_runtime.yaml 设为 hsv 时切到 MaterialDetector。"""
+    resolved = get_material_detector_mode(mode)
+    if resolved == 'hsv':
+        return MaterialDetector({
+            'center_x': center_x,
+            'center_y': center_y,
+            'roi': roi,
+            'min_area': min_area,
+        })
+    from agv_vision.yolo_detector import YoloDetector
+    return YoloDetector(
+        model_path=model_path,
+        conf=conf,
+        iou=iou,
+        center_x=center_x,
+        center_y=center_y,
+        roi=roi,
+        min_area=min_area,
+        backend=backend,
+    )

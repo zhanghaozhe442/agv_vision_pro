@@ -70,7 +70,7 @@ from agv_vision.paths import package_share, snapshot_dir, yolo_model_path
 SCRIPT_DIR = str(snapshot_dir())
 PROJECT_DIR = str(package_share())
 
-from agv_vision.material_detector import COLOR_NAMES
+from agv_vision.material_detector import COLOR_NAMES, create_material_detector, get_material_detector_mode
 from agv_vision.yolo_detector import YoloDetector
 from agv_vision.coord_converter import CoordConverter
 from agv_vision.serial_protocol import STM32Protocol
@@ -464,19 +464,31 @@ class MergeTurntableLoop:
         )
 
         if detector is None:
-            self.detector = YoloDetector(
-                model_path=args.model,
-                conf=args.conf,
-                iou=args.iou,
-                center_x=self.converter.cx,
-                center_y=self.converter.cy,
-                roi=self.detect_roi,
-                min_area=args.min_area,
-            )
+            if get_material_detector_mode() == 'yolo':
+                self.detector = YoloDetector(
+                    model_path=args.model,
+                    conf=args.conf,
+                    iou=args.iou,
+                    center_x=self.converter.cx,
+                    center_y=self.converter.cy,
+                    roi=self.detect_roi,
+                    min_area=args.min_area,
+                )
+            else:
+                self.detector = create_material_detector(
+                    model_path=args.model,
+                    conf=args.conf,
+                    iou=args.iou,
+                    center_x=self.converter.cx,
+                    center_y=self.converter.cy,
+                    roi=self.detect_roi,
+                    min_area=args.min_area,
+                )
         else:
             # 任务节点注入已预热模型；独立测试仍自行加载。
             self.detector = detector
-            self.detector.conf, self.detector.iou = args.conf, args.iou
+            if hasattr(self.detector, 'conf'):
+                self.detector.conf, self.detector.iou = args.conf, args.iou
             self.detector.min_area = args.min_area
             self.detector.set_center(self.converter.cx, self.converter.cy)
             self.detector.set_roi(self.detect_roi)

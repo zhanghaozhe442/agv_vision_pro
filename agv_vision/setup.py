@@ -45,6 +45,7 @@ setup(
             'ring_process_cached_test = agv_vision.ring_process_task:main',
             'web_preview = agv_vision.web_preview:main',
             'stm32_debug = agv_vision.stm32_debug:main',
+            'hsv_tuner = agv_vision.hsv_tuner:main',
         ],
     },
 )
