@@ -60,7 +60,7 @@ class YoloDetector:
 
     def __init__(self, model_path=None, conf=0.25, iou=0.45,
                  input_size=320, center_x=160, center_y=120,
-                 roi=None, min_area=200, max_area=80000):
+                 roi=None, min_area=200, max_area=80000, expected_classes=None):
         """
         :param model_path: best.onnx 路径 (默认项目根目录 best.onnx)
         :param conf: 置信度阈值
@@ -76,7 +76,7 @@ class YoloDetector:
         self.backend = 'tensorrt' if model_path.lower().endswith('.engine') else 'opencv'
         if self.backend == 'tensorrt':
             from agv_vision.tensorrt_backend import TensorRTRunner
-            self.net = TensorRTRunner(model_path)
+            self.net = TensorRTRunner(model_path, 10 if expected_classes is None else 4 + expected_classes)
             input_size = self.net.input_shape[-1]
         else:
             try:
@@ -96,6 +96,7 @@ class YoloDetector:
         self.roi = roi
         self.min_area = min_area
         self.max_area = max_area
+        self.expected_classes = expected_classes
         self._canvas = None
         self._canvas_shape = None
 
@@ -127,7 +128,7 @@ class YoloDetector:
             work = frame[ry:ry + rh, rx:rx + rw]
             roi_x, roi_y = rx, ry
 
-        boxes, class_ids, confs = self._infer(work)
+        boxes, class_ids, confs = self.detect_boxes(work)
 
         materials = []
         for (x1, y1, x2, y2), cls_idx, cf in zip(boxes, class_ids, confs):
@@ -212,7 +213,7 @@ class YoloDetector:
 
     # ---------------- 内部: 推理 + 后处理 ----------------
 
-    def _infer(self, img):
+    def detect_boxes(self, img):
         """
         对一张 BGR 图做 YOLO 推理 + NMS
 
@@ -239,7 +240,9 @@ class YoloDetector:
             out = self.net.infer(blob)[0]
         else:
             self.net.setInput(blob)
-            out = self.net.forward()[0]        # (4+nc, N)
+            out = self.net.forward()[0]
+        if self.expected_classes is not None and (out.ndim != 2 or out.shape[0] != 4 + self.expected_classes):
+            raise ValueError(f'模型应输出 {4 + self.expected_classes} 个通道，实际为 {out.shape}')
         pred = out.T                        # (N, 4+nc)
 
         # 置信度过滤

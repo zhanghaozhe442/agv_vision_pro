@@ -87,15 +87,24 @@ class StackPlaceLogicTest(unittest.TestCase):
                 with self.assertRaises(SystemExit):
                     self.args(extra=('--order-colors', *order))
 
-    def flow(self, slots=(4, 1, 3), extra=()):
+    def flow(self, slots=(4, 1, 3), extra=(), *, aligned=True):
         protocol = StackSTM32Protocol()
         protocol._connected = True
         protocol._serial = Mock(is_open=True)
         flow = StackPlaceFlow(self.args(slots, extra), protocol, emit=Mock())
+        if aligned:
+            self.align(flow)
         return flow, protocol
 
-    def candidate(self, color=1, x=100., z=375.):
-        return [(dict(color_id=color, cx=x, cy=100.), (12., -50., z))]
+    def align(self, flow):
+        x, y = flow.alignment_center
+        reference = self.candidate(flow.detection_color, x=x, y=y)
+        for _ in range(3):
+            flow.step(reference)
+        self.assertEqual(flow.phase, 'SEND')
+
+    def candidate(self, color=1, x=100., z=375., y=100.):
+        return [(dict(color_id=color, cx=x, cy=y), (12., -50., z))]
 
     def frames(self, protocol):
         return [bytes(c.args[0]) for c in protocol._serial.write.call_args_list]
@@ -127,21 +136,48 @@ class StackPlaceLogicTest(unittest.TestCase):
                 flow.step(self.candidate())
                 self.assertEqual(len(self.frames(protocol)), count)
 
-    def test_first_frame_away_from_old_deadzone_accepts_completion(self):
+    def test_first_target_away_from_reference_deadzone_accepts_completion(self):
         flow, protocol = self.flow()
         flow.step(self.candidate(x=300.))
         self.assertEqual(flow.phase, 'WAIT_DONE')
         self.assertEqual(len(self.frames(protocol)), 1)
         protocol.is_crane_done = True
         flow.step([])
-        self.assertEqual((flow.phase, flow.index, flow.slot), ('ALIGN', 1, 3))
+        self.assertEqual((flow.phase, flow.index, flow.slot), ('SEND', 1, 3))
         self.assertEqual(len(self.frames(protocol)), 1)
+
+    def test_alignment_only_counts_consecutive_frames_of_the_first_layer_ring2_color(self):
+        flow, protocol = self.flow(extra=('--first-round-positions', '3', '1', '2'), aligned=False)
+        self.assertEqual((flow.color, flow.detection_color), (3, 4))
+        x, y = flow.alignment_center
+        wrong_at_center = self.candidate(3, x=x, y=y)
+        reference = self.candidate(4, x=x, y=y)
+        first = self.candidate(3, x=200.)
+        protocol.is_crane_done = True
+        for _ in range(3):
+            flow.step(wrong_at_center + self.candidate(4, x=200.))
+        self.assertEqual(flow.alignment_frames, 0)
+        self.assertFalse(protocol.is_crane_done)
+
+        for interrupted in ([], reference * 2, self.candidate(4, x=x, y=y, z=0),
+                            self.candidate(4, x=200.)):
+            flow.step(reference + first)
+            flow.step(reference + first)
+            flow.step(interrupted + first)
+            self.assertEqual((flow.phase, flow.alignment_frames), ('ALIGN', 0))
+        flow.step(reference + first)
+        flow.step(reference + first)
+        self.assertFalse(self.frames(protocol))
+        flow.step(reference + first)
+        frame, = self.frames(protocol)
+        self.assertEqual(struct.unpack('<hhHf', frame[2:-2]), (12, -50, 3, 0.0))
+        self.assertEqual((flow.target_ring, flow.color, flow.phase), (1, 3, 'WAIT_DONE'))
 
     def test_invalid_detection_skips_send_without_starting_wait(self):
         flow, protocol = self.flow()
         for candidates in ([], self.candidate(3), self.candidate(z=0.)):
             flow.step(candidates)
-            self.assertEqual(flow.phase, 'ALIGN')
+            self.assertEqual(flow.phase, 'SEND')
             self.assertIsNone(flow.sent_at)
             self.assertFalse(self.frames(protocol))
 
@@ -187,6 +223,7 @@ class StackPlaceLogicTest(unittest.TestCase):
         logs = []
         flow = StackPlaceFlow(args, DryRunProtocol(),
                              emit=Mock(), serial_log=logs.append)
+        self.align(flow)
         for _ in range(3):
             flow.step(self.candidate())
         self.assertEqual(flow.phase, 'WAIT_DONE')
@@ -356,7 +393,7 @@ class StackPlaceLogicTest(unittest.TestCase):
             flow.clock.return_value = now
             flow.step(self.candidate())
         self.assertEqual(attempts, [0., 2., 4.])
-        self.assertEqual(flow.phase, 'ALIGN')
+        self.assertEqual(flow.phase, 'SEND')
         self.assertEqual((flow.index, flow.slot), (0, 2))
         self.assertFalse(self.frames(protocol))
         self.assertEqual(protocol.disconnect.call_count, 3)
@@ -423,7 +460,7 @@ class StackPlaceLogicTest(unittest.TestCase):
         self.assertEqual(flow.index, 0)
         protocol.is_crane_done = True
         flow.step([])
-        self.assertEqual((flow.phase, flow.index, flow.slot), ('ALIGN', 1, 3))
+        self.assertEqual((flow.phase, flow.index, flow.slot), ('SEND', 1, 3))
         self.assertEqual(len(self.frames(protocol)), 4)
 
     def test_wait_done_keeps_streaming_fresh_xy_and_yaw(self):

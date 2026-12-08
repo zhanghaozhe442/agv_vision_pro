@@ -10,11 +10,12 @@ STM32 串口通信协议 - AGV底盘控制
   [0x39] [功能码] [载荷6字节] [XOR校验] [0xFF]
    帧头    1B       6B         1B      帧尾
 
-视觉数据帧 (0x31/0x33, 固定14字节):
-  [0x39] [功能码] [10字节载荷] [XOR校验] [0xFF]
+视觉数据帧 (0x31/0x33 固定14字节; 0x35 固定16字节):
+  [0x39] [功能码] [10或12字节载荷] [XOR校验] [0xFF]
   0x31: offset_x(int16) + offset_y(int16) + ring_id(uint16) + yaw(float32)
   0x33: x(int16) + y(int16) + target_index(uint16, 0=未配置) + yaw(float32)
-  全部小端序；XOR覆盖功能码和全部10字节载荷。
+  0x35: seq(uint8) + job(uint8) + type/flags(uint8) + label(uint8) + x(int16, mm) + y(int16, mm) + yaw(int16, 0.01°) + station(uint8) + reserved(uint8)
+  全部小端序；XOR覆盖功能码和全部载荷。
 
 二维码任务码帧 (数据15字节，总长20字节):
   [0x3A] [0x81] [数据长度] [数据区] [XOR校验] [0xFF]
@@ -24,11 +25,24 @@ XOR校验: 从功能码/帧类型到数据区末尾所有字节的异或和
 
 === 响应帧 (STM32 → 上位机) ===
 
-移动到位:   [0x39] [0xFF] [0xFF] [0x39]
-旋转到位:   [0x40] [0xFF] [0xFF] [0x40]
-抓取/放置:  [0x43] [0xFF] [0xFF] [0x43]
+4字节事件帧:
+  移动到位:   [0x39] [0xFF] [0xFF] [0x39]
+  旋转到位:   [0x40] [0xFF] [0xFF] [0x40]
+  抓取/放置:  [0x43] [0xFF] [0xFF] [0x43]
+  屏幕启动:   [0x45] [0xFF] [0xFF] [0x45]
+
+10字节定长帧 (6字节载荷 + XOR + 0xFF):
+  0x24: 环间粗移状态
+  0x25: 电控心跳
+
+14字节定长帧 (10字节载荷 + XOR + 0xFF):
+  0x28: 位姿 (x, y, yaw, flags, seq, node_now, node_next)
+  0x29: 系统状态 (phase, station, case, job, done, error, nav, owner, path_id)
+  0x2A: 导航应答 (path_id, event, node, index, reason)
+  0x2B: 节点坐标 (node, total, x, y, yaw, flags)
 """
 
+from dataclasses import dataclass
 import math
 import struct
 import threading
@@ -38,6 +52,125 @@ from agv_vision.task_code import parse_task_code
 from agv_vision.imu_serial import encode_imu_pose
 from agv_vision.mcu_heartbeat import McuStatusMonitor, decode_heartbeat
 from agv_vision.ring_shift_protocol import (RingShiftProtocolMixin, encode_ring_shift, decode_ring_shift_status)
+
+
+def _validate_rx_frame(frame, func_code, expected_len):
+    raw = bytes(frame)
+    if len(raw) != expected_len or raw[0] != 0x39 or raw[1] != func_code or raw[-1] != 0xFF:
+        raise ValueError(f'invalid 0x{func_code:02X} frame')
+    checksum = 0
+    for byte in raw[1:-2]:
+        checksum ^= byte
+    if checksum != raw[-2]:
+        raise ValueError(f'invalid 0x{func_code:02X} checksum')
+    return raw
+
+
+@dataclass(frozen=True)
+class McuPose:
+    """0x28 全场定位位姿（电控 → 视觉，14字节）"""
+    x: int
+    y: int
+    yaw: int
+    flags: int
+    seq: int
+    node_now: int
+    node_next: int
+    rx_time_ns: int = 0
+
+    @property
+    def yaw_deg(self):
+        return self.yaw / 100.0
+
+    @property
+    def valid(self):
+        return bool(self.flags & 0x01)
+
+    @property
+    def loc_source(self):
+        return (self.flags >> 1) & 0x01
+
+    @property
+    def moving(self):
+        return bool(self.flags & 0x04)
+
+    @property
+    def turning(self):
+        return bool(self.flags & 0x08)
+
+
+@dataclass(frozen=True)
+class McuState:
+    """0x29 系统与任务状态（电控 → 视觉，14字节）"""
+    phase: int
+    station: int
+    case: int
+    job: int
+    done: int
+    error: int
+    nav: int
+    owner: int
+    path_id: int
+    rx_time_ns: int = 0
+
+
+@dataclass(frozen=True)
+class NavAck:
+    """0x2A 导航事件应答（电控 → 视觉，14字节）"""
+    path_id: int
+    event: int
+    node: int
+    index: int
+    reason: int
+    rx_time_ns: int = 0
+
+
+@dataclass(frozen=True)
+class NodeCoord:
+    """0x2B 节点坐标（电控 → 视觉，14字节）"""
+    node: int
+    total: int
+    x: int
+    y: int
+    yaw: int
+    flags: int
+    rx_time_ns: int = 0
+
+    @property
+    def yaw_deg(self):
+        return self.yaw / 100.0
+
+    @property
+    def measured(self):
+        return bool(self.flags & 0x01)
+
+    @property
+    def is_station(self):
+        return bool(self.flags & 0x02)
+
+
+def decode_pose(frame, rx_time_ns=0):
+    raw = _validate_rx_frame(frame, 0x28, 14)
+    x, y, yaw, flags, seq, node_now, node_next = struct.unpack('<hhhBBBB', raw[2:12])
+    return McuPose(x, y, yaw, flags, seq, node_now, node_next, rx_time_ns=rx_time_ns)
+
+
+def decode_mcu_state(frame, rx_time_ns=0):
+    raw = _validate_rx_frame(frame, 0x29, 14)
+    phase, station, case, job, done, error, nav, owner, path_id = raw[2:11]
+    return McuState(phase, station, case, job, done, error, nav, owner, path_id, rx_time_ns=rx_time_ns)
+
+
+def decode_nav_ack(frame, rx_time_ns=0):
+    raw = _validate_rx_frame(frame, 0x2A, 14)
+    path_id, event, node, index, reason = raw[2:7]
+    return NavAck(path_id, event, node, index, reason, rx_time_ns=rx_time_ns)
+
+
+def decode_node_coord(frame, rx_time_ns=0):
+    raw = _validate_rx_frame(frame, 0x2B, 14)
+    node, total, x, y, yaw, flags = struct.unpack('<BBhhhB', raw[2:11])
+    return NodeCoord(node, total, x, y, yaw, flags, rx_time_ns=rx_time_ns)
 
 
 class STM32Protocol(RingShiftProtocolMixin):
@@ -56,16 +189,33 @@ class STM32Protocol(RingShiftProtocolMixin):
     CMD_RING_SHIFT = 0x23
     RESP_RING_SHIFT_STATUS = 0x24
     RESP_MCU_HEARTBEAT = 0x25
+    RESP_POSE = 0x28
+    RESP_MCU_STATE = 0x29
+    RESP_NAV_ACK = 0x2A
+    RESP_NODE_COORD = 0x2B
     CMD_CIRCLE_CENTRE = 0x31
     CMD_POS_CALI = 0x32
     CMD_RAWDATA = 0x33
+    CMD_VISION_OBS = 0x35
+    CMD_NAV_PATH = 0x36
+    CMD_VISION_HEARTBEAT = 0x38
     CMD_CLEAR_GYRO = 0x51
     CMD_ROTATE = 0x61
     CMD_IMU_POSE = 0x66
     CMD_CRANE_EXECUTE = 0x44
     CMD_FORCE_START = 0x46
-    CMD_LED = 0x71
+    CMD_LOCATION = 0x71
     CMD_QRCODE = 0x81          # 二维码专用功能码
+
+    # 下位机 -> 上位机 定长帧长度表 (含帧头0x39、功能码、载荷、XOR、帧尾0xFF)
+    RX_FRAME_LENGTHS = {
+        RESP_RING_SHIFT_STATUS: 10,
+        RESP_MCU_HEARTBEAT: 10,
+        RESP_POSE: 14,
+        RESP_MCU_STATE: 14,
+        RESP_NAV_ACK: 14,
+        RESP_NODE_COORD: 14,
+    }
 
     # 接收响应
     RESP_MOVE_DONE = bytes([0x39, 0xFF, 0xFF, 0x39])
@@ -73,7 +223,7 @@ class STM32Protocol(RingShiftProtocolMixin):
     RESP_CRANE_DONE = bytes([0x43, 0xFF, 0xFF, 0x43])
     RESP_SCREEN_START = bytes([0x45, 0xFF, 0xFF, 0x45])
 
-    def __init__(self, port='/dev/ttyUSB0', baud=115200, timeout=0.1):
+    def __init__(self, port='/dev/ttyUSB0', baud=115200, timeout=0.1, *, vision_heartbeat=False):
         """
         :param port: 串口设备路径
         :param baud: 波特率
@@ -82,6 +232,7 @@ class STM32Protocol(RingShiftProtocolMixin):
         self.port = port
         self.baud = baud
         self.timeout = timeout
+        self.vision_heartbeat = vision_heartbeat
 
         self._serial = None
         self._connected = False
@@ -104,7 +255,15 @@ class STM32Protocol(RingShiftProtocolMixin):
         self.on_screen_start = None
         self.on_ring_shift_status = None
         self.on_mcu_heartbeat = None
+        self.on_pose = None
+        self.on_mcu_state = None
+        self.on_nav_ack = None
+        self.on_node_coord = None
         self.last_mcu_heartbeat = None
+        self.last_pose = None
+        self.last_mcu_state = None
+        self.last_nav_ack = None
+        self.node_coords = {}
         self.init_ring_shift()
         self.mcu_status_monitor = McuStatusMonitor()
         # 每收到一帧下位机数据都回调: f(name, raw_bytes)
@@ -120,7 +279,8 @@ class STM32Protocol(RingShiftProtocolMixin):
             self._serial = serial.Serial(
                 port=self.port,
                 baudrate=self.baud,
-                timeout=self.timeout,
+                timeout=min(self.timeout, 0.1) if self.vision_heartbeat else self.timeout,
+                write_timeout=0.1 if self.vision_heartbeat else None,
                 bytesize=serial.EIGHTBITS,
                 parity=serial.PARITY_NONE,
                 stopbits=serial.STOPBITS_ONE,
@@ -138,6 +298,10 @@ class STM32Protocol(RingShiftProtocolMixin):
         self.ring_shift_channel.link_changed()
         self.mcu_status_monitor.disconnect()
         self.last_mcu_heartbeat = None
+        self.last_pose = None
+        self.last_mcu_state = None
+        self.last_nav_ack = None
+        self.node_coords.clear()
         self.is_screen_start = False
         self._rx_running = False
         if self._rx_thread and self._rx_thread.is_alive():
@@ -182,12 +346,14 @@ class STM32Protocol(RingShiftProtocolMixin):
         while buffer:
             if buffer[0] == 0x39 and len(buffer) < 2:
                 return
-            if len(buffer) >= 2 and buffer[0] == 0x39 and buffer[1] in (0x24,0x25):
-                if len(buffer) < 10:
+            frame_len = self.RX_FRAME_LENGTHS.get(buffer[1]) if len(buffer) >= 2 and buffer[0] == 0x39 else None
+            if frame_len is not None:
+                if len(buffer) < frame_len:
                     return
-                frame = bytes(buffer[:10])
-                del buffer[:10]
-                if frame[1] == 0x25:
+                frame = bytes(buffer[:frame_len])
+                del buffer[:frame_len]
+                func_code = frame[1]
+                if func_code == self.RESP_MCU_HEARTBEAT:
                     try:
                         heartbeat = decode_heartbeat(frame)
                     except ValueError:
@@ -199,16 +365,62 @@ class STM32Protocol(RingShiftProtocolMixin):
                     if self.on_mcu_heartbeat:
                         self.on_mcu_heartbeat(heartbeat)
                     continue
-                try:
-                    status = decode_ring_shift_status(frame)
-                except ValueError:
-                    self._notify_rx('unknown', frame)
+                if func_code == self.RESP_RING_SHIFT_STATUS:
+                    try:
+                        status = decode_ring_shift_status(frame)
+                    except ValueError:
+                        self._notify_rx('unknown', frame)
+                        continue
+                    self.ring_shift_channel.push(status, stamp_ns=time.time_ns())
+                    self._notify_rx('ring_shift_status', frame)
+                    if self.on_ring_shift_status:
+                        self.on_ring_shift_status(status)
                     continue
-                self.ring_shift_channel.push(status, stamp_ns=time.time_ns())
-                self._notify_rx('ring_shift_status', frame)
-                if self.on_ring_shift_status:
-                    self.on_ring_shift_status(status)
-                continue
+                rx_time_ns = time.monotonic_ns()
+                if func_code == self.RESP_POSE:
+                    try:
+                        pose = decode_pose(frame, rx_time_ns=rx_time_ns)
+                    except ValueError:
+                        self._notify_rx('unknown', frame)
+                        continue
+                    self.last_pose = pose
+                    self._notify_rx('pose', frame)
+                    if self.on_pose:
+                        self.on_pose(pose)
+                    continue
+                if func_code == self.RESP_MCU_STATE:
+                    try:
+                        state = decode_mcu_state(frame, rx_time_ns=rx_time_ns)
+                    except ValueError:
+                        self._notify_rx('unknown', frame)
+                        continue
+                    self.last_mcu_state = state
+                    self._notify_rx('mcu_state', frame)
+                    if self.on_mcu_state:
+                        self.on_mcu_state(state)
+                    continue
+                if func_code == self.RESP_NAV_ACK:
+                    try:
+                        ack = decode_nav_ack(frame, rx_time_ns=rx_time_ns)
+                    except ValueError:
+                        self._notify_rx('unknown', frame)
+                        continue
+                    self.last_nav_ack = ack
+                    self._notify_rx('nav_ack', frame)
+                    if self.on_nav_ack:
+                        self.on_nav_ack(ack)
+                    continue
+                if func_code == self.RESP_NODE_COORD:
+                    try:
+                        coord = decode_node_coord(frame, rx_time_ns=rx_time_ns)
+                    except ValueError:
+                        self._notify_rx('unknown', frame)
+                        continue
+                    self.node_coords[coord.node] = coord
+                    self._notify_rx('node_coord', frame)
+                    if self.on_node_coord:
+                        self.on_node_coord(coord)
+                    continue
             prefix = bytes(buffer[:4])
             matched = False
             for response, flag, name, callback in responses:
@@ -228,16 +440,24 @@ class STM32Protocol(RingShiftProtocolMixin):
                 del buffer[:1]
 
     def _rx_loop(self):
-        """固定长度解析0x24/0x25；payload中的0xFF不是帧边界。"""
+        """固定长度解析0x24/0x25(10B)与0x28/0x29/0x2A/0x2B(14B)；payload中的0xFF不是帧边界。"""
         buffer = bytearray()
+        sequence = 0
+        next_heartbeat = time.monotonic()
         while self._rx_running and self.is_connected:
             try:
+                now = time.monotonic()
+                if self.vision_heartbeat and now >= next_heartbeat:
+                    if not self._send_frame(self.CMD_VISION_HEARTBEAT, bytes([sequence]), require_full_write=True):
+                        break
+                    sequence = (sequence + 1) & 0xFF
+                    next_heartbeat = max(next_heartbeat + 0.2, now)
                 data = self._serial.read(1)
                 if not data:
                     partial_response = any(frame.startswith(bytes(buffer)) for frame in (
                         self.RESP_MOVE_DONE, self.RESP_ROTATE_DONE, self.RESP_CRANE_DONE, self.RESP_SCREEN_START))
                     if buffer and not (partial_response or (buffer[0] == 0x39 and
-                                       (len(buffer) == 1 or buffer[1] in (0x24,0x25)))):
+                                       (len(buffer) == 1 or buffer[1] in self.RX_FRAME_LENGTHS))):
                         self._notify_rx('unknown', buffer)
                         buffer.clear()
                     continue
@@ -251,14 +471,19 @@ class STM32Protocol(RingShiftProtocolMixin):
                 continue
 
     def _send_frame(self, func_code, payload_bytes, *, require_full_write=False):
-        """发送带XOR的指令帧；0x31/0x33为14字节，其余普通指令10字节。"""
+        """发送带XOR的指令帧；0x35为16字节，0x31/0x33为14字节，其余普通指令10字节。"""
         if not self.is_connected:
             return False
         if func_code in (self.CMD_CIRCLE_CENTRE, self.CMD_RAWDATA) and self.ring_shift_channel.block_visual:
             return False
-        payload_len = 10 if func_code in (self.CMD_CIRCLE_CENTRE, self.CMD_RAWDATA) else 6
+        if func_code == self.CMD_VISION_OBS:
+            payload_len = 12
+        elif func_code in (self.CMD_CIRCLE_CENTRE, self.CMD_RAWDATA):
+            payload_len = 10
+        else:
+            payload_len = 6
         if len(payload_bytes) > payload_len:
-            raise ValueError('payload exceeds command frame size')
+            return False
         payload = bytes(payload_bytes).ljust(payload_len, b'\x00')
         frame = bytearray(payload_len + 4)
         frame[0] = self.FRAME_HEAD
@@ -330,9 +555,16 @@ class STM32Protocol(RingShiftProtocolMixin):
             raise ValueError(f'{name} must fit int16')
         return result
 
-    def car_move_abs(self, x_mm, y_mm, time_ds=50):
-        """旧坐标版0x21已停用；当前STM32将0x21载荷首字节解释为区域编号。"""
-        raise ValueError('0x21 accepts a zone ID only; use car_move_to_zone(0..4)')
+    def car_move_abs(self, x_mm, y_mm, yaw_cdeg):
+        """0x21：场地 X/Y（mm）、yaw（0.01°），三个小端 int16。"""
+        x = self._int_field(x_mm, -32768, 32767, 'x_mm')
+        y = self._int_field(y_mm, -32768, 32767, 'y_mm')
+        yaw = self._int_field(yaw_cdeg, -18000, 18000, 'yaw_cdeg')
+        if x in (0, 4) and y == yaw == 0:
+            raise ValueError('coordinate payload is reserved for the legacy zone 0/4 frame')
+        self.is_car_reached = False
+        return self._send_frame(self.CMD_MOVE_ABS, struct.pack('<hhh', x, y, yaw),
+                                require_full_write=True)
 
     def car_move_rel(self, x_mm, y_mm, time_ds=50):
         """0x22：相对XY(int16 mm) + 时间(uint8，0.1秒)。"""
@@ -364,6 +596,26 @@ class STM32Protocol(RingShiftProtocolMixin):
         if not math.isfinite(yaw_angle) or abs(yaw_angle) > 3.4028234663852886e38:
             raise ValueError('yaw_angle must be finite and fit float32')
         return self._send_frame(self.CMD_RAWDATA, struct.pack('<hhHf', x, y, slot, yaw_angle))
+
+    def vision_obs_send(self, seq, job, target_type, flags, label, x_mm, y_mm, yaw_cdeg=0, station=0):
+        """0x35，16字节：视觉目标观测 + 上位机当前状态 (seq, job, type/flags, label, x_mm, y_mm, yaw_cdeg, station, 0)。"""
+        fields = (seq, job, target_type, flags, label, x_mm, y_mm, yaw_cdeg, station)
+        if any(type(value) is not int for value in fields):
+            return False
+        if not (0 <= seq <= 255 and 0 <= job <= 3 and 0 <= station <= 5 and 0 <= flags <= 7):
+            return False
+        labels = {1: range(1, 7), 2: range(1, 4), 3: range(1, 7), 4: range(1, 7), 6: (0,)}
+        if label not in labels.get(target_type, ()):
+            return False
+        if not flags & 1:
+            x_mm = y_mm = yaw_cdeg = 0
+        if not (-32768 <= x_mm <= 32767 and -32768 <= y_mm <= 32767 and -18000 <= yaw_cdeg <= 18000):
+            return False
+        return self._send_frame(
+            self.CMD_VISION_OBS,
+            struct.pack('<BBBBhhhBB', seq, job, target_type << 4 | flags, label, x_mm, y_mm, yaw_cdeg, station, 0),
+            require_full_write=True,
+        )
 
     def select_ring(self, ring_pos):
         """0x42：选择物理环号1/2/3。"""
@@ -402,8 +654,10 @@ class STM32Protocol(RingShiftProtocolMixin):
         return self._send_frame(self.CMD_CRANE_EXECUTE, bytes([action, slot]) + bytes(4))
 
     def car_move_to_zone(self, zone_id):
-        """0x21：[区域编号0..4][五字节0]，由STM32查表导航。"""
+        """0x21：起点和暂存区仍由 STM32 查表。"""
         zone = self._int_field(zone_id, 0, 4, 'zone_id')
+        if zone not in (0, 4):
+            raise ValueError('zones 1–3 require absolute field coordinates')
         self.is_car_reached = False
         return self._send_frame(self.CMD_MOVE_ABS, bytes([zone]) + bytes(5))
 

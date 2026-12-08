@@ -40,6 +40,7 @@ setup(
         'console_scripts': [
             'camera_node = agv_vision.camera_node:main',
             'qr_scan_node = agv_vision.qr_scan_node:main',
+            'obstacle_map_node = agv_vision.obstacle_map_node:main',
             'serial_bridge_node = agv_vision.serial_bridge_node:main',
             'task_manager_node_manual = agv_vision.task_manager_node_manual:main',
             'ring_process_cached_test = agv_vision.ring_process_task:main',

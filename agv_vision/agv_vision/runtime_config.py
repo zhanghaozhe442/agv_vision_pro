@@ -1,5 +1,6 @@
 """统一运行参数加载器：所有节点、launch 与独立脚本共用 config/agv_runtime.yaml。"""
 
+import math
 from pathlib import Path
 import yaml
 
@@ -38,6 +39,12 @@ _FALLBACK_CONFIG = {
         'qr_min_consecutive': 2,
         'qr_search_step_mm': 50,
         'qr_search_max': 10,
+    },
+    'ring_place_grab': {
+        'DEADZONE': [6.0, 4.0],
+    },
+    'turntable_vision': {
+        'MAXSIZE': 3.0,
     },
     'material_vision': {
         'detector_mode': 'yolo',
@@ -105,3 +112,13 @@ def get_section(section, keys=None, base_dir=None):
     if keys is None:
         return dict(data)
     return {key: data[key] for key in keys if key in data}
+
+
+def ring_deadzone_size(override=None):
+    """读取粗加工和码垛的对中死区全宽、全高（像素）。"""
+    size = get_section('ring_place_grab')['DEADZONE'] if override is None else override
+    if (not isinstance(size, (list, tuple)) or len(size) != 2
+            or any(type(value) not in (int, float) or not math.isfinite(value) or value <= 0
+                   for value in size)):
+        raise ValueError('ring_place_grab.DEADZONE 必须是两个有限正数 (px)')
+    return tuple(size)

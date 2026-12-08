@@ -1,0 +1,32 @@
+obstacle_map_node:
+  ros__parameters:
+    # HF868-2, 2026-11-30 的 320×240 标定。640×480 按同一视场等比换算。
+    calibration_size: [320, 240]
+    intrinsics: [235.902744, 236.801767, 167.247193, 126.684941]  # fx, fy, cx, cy
+    distortion: [0.04258503, -0.04504650, 0.00031528, -0.00037582, 0.0]  # k1,k2,p1,p2,k3
+    # 相机相对车体中心的实测值填这里。正方向为前、左、逆时针、俯视。
+    camera_offset_m: [0.0, 0.0]  # [前, 左]；零为初始值
+    camera_yaw_deg: 0.0
+    camera_pitch_deg: 0.0
+
+    pose_topic: /rcs_location/pose
+    pose_frame: map
+    max_pose_offset_sec: 0.12
+    max_image_age_sec: 0.35
+
+    # obstacle_field 原点在场地图左下，X 向右，Y 向上。
+    # 以下按 2.4 m 场地、定位在各启停区车体中心清零估算，实车以测量值为准。
+    field_size_m: 2.4
+    area1_origin_m: [2.25, 2.25]
+    area2_origin_m: [2.25, 0.15]
+    # 分开配置定位 XY 轴和航向零点，角度相对 obstacle_field 的 +X 逆时针为正。
+    area1_xy_angle_deg: -90.0
+    area2_xy_angle_deg: 90.0
+    area1_yaw_zero_deg: -90.0
+    area2_yaw_zero_deg: 90.0
+
+    inference_hz: 8.0
+    confidence: 0.15
+    nms_iou: 0.45
+    max_range_m: 3.5
+    confirm_frames: 2

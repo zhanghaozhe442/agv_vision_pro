@@ -7,7 +7,7 @@ import numpy as np
 
 
 class TensorRTRunner:
-    def __init__(self, model_path):
+    def __init__(self, model_path, output_channels=10):
         import tensorrt as trt
 
         self._lock = threading.RLock()
@@ -58,8 +58,8 @@ class TensorRTRunner:
             if (len(self.input_shape) != 4 or self.input_shape[:2] != (1, 3)
                     or self.input_shape[2] != self.input_shape[3]):
                 raise ValueError('Expected a square 1x3xHxW YOLO image input')
-            if len(self.output_shape) != 3 or self.output_shape[:2] != (1, 10):
-                raise ValueError('Expected raw YOLO output [1, 10, N], got ' + str(self.output_shape))
+            if len(self.output_shape) != 3 or self.output_shape[:2] != (1, output_channels):
+                raise ValueError(f'Expected raw YOLO output [1, {output_channels}, N], got {self.output_shape}')
         except Exception:
             self.close()
             raise

@@ -32,7 +32,7 @@
 | [light_ring_digit_reader.py](light_ring_digit_reader.py) | 加载数字 ONNX 分类器，校验模型哈希，处理整环和笔画双视图输入。 |
 | [async_ring_identifier.py](async_ring_identifier.py) | 后台执行环号识别，保留最新待处理任务，避免阻塞圆心定位。 |
 | [ring_identity_cache.py](ring_identity_cache.py) | 管理数字确认、改号证据、身份有效期和可见环结果，不为缺失环生成坐标。 |
-| [ring_process_task.py](ring_process_task.py) | 当前粗加工模块：数字身份缓存放置、裸露环检查和 YOLO 定位抓回。 |
+| [ring_process_task.py](ring_process_task.py) | 当前粗加工模块：数字身份缓存放置、2 号环物块对中、按任务颜色抓回。 |
 | [ring_shift_controller.py](ring_shift_controller.py) | 根据现场位移配置及请求终态管理环间粗移，并控制何时允许视觉坐标。 |
 | [ring_shift_protocol.py](ring_shift_protocol.py) | 0x23 粗移请求、0x24 状态编码解析、请求号关联及串口桥适配。 |
 | [ring_view_search.py](ring_view_search.py) | 兼容导入层，将旧 RingViewSearch 名称映射到 RingShiftController。 |
@@ -62,5 +62,15 @@ camera_node → /camera/image_raw → task_manager_node_manual
 
 需要独立扫码相机时才启用 `qr_scan_node`；浏览器预览、IMU 和 TensorRT 按配置使用。
 `web_preview.py` 使用 ROS 图像，[tasks/web_view.py](tasks/web_view.py) 服务独立任务脚本，两者的数据来源与控制用途不同。
+
+## 绝对导航 `MOVE_ABS`
+
+扫码区（1）、原料区（2）和粗加工区（3）使用 [启停区 1 实测路线](../stm32_debug/onsite_route1.json)。第二轮原料区和粗加工区分别取 `material_2` 和 `process_2`。任务节点向 `/serial_bridge/cmd` 发布 `MOVE_ABS x_mm y_mm yaw_cdeg`，串口桥使用下面的 10 字节帧布局。
+
+```text
+39 21 Xlo Xhi Ylo Yhi yawLo yawHi XOR FF
+```
+
+X、Y 是最接近的整数毫米，yaw 是 0.01° 单位的航向，绕 +Z 逆时针为正。三个字段均为有符号小端 `int16`，XOR 覆盖功能码及整个载荷。起点（0）和暂存区（4）继续使用区域号加五个零字节的载荷。部署前，STM32 接收端需识别这两种 `0x21` 载荷并按站序处理坐标目标。
 
 [返回上级目录](../README.md)

@@ -3,13 +3,16 @@
 from pathlib import Path
 import struct
 import sys
+from types import SimpleNamespace
 import unittest
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from agv_vision.serial_protocol import STM32Protocol
+from agv_vision.serial_bridge_node import SerialBridgeNode
+from agv_vision import serial_protocol
 from agv_vision.tasks.ring_protocol import RingSTM32Protocol
 from agv_vision.tasks.stack_protocol import StackSTM32Protocol
 
@@ -74,6 +77,35 @@ class SerialProtocolFrameTest(unittest.TestCase):
         protocol.car_move_rel(12, -50)
         self.frame(protocol, 10, 0x22)
 
+    def test_move_abs_bridge_sends_field_coordinates_and_legacy_start_and_storage(self):
+        protocol = self.protocol()
+        protocol._serial.write.return_value = 10
+        node = SimpleNamespace(stm32=protocol, get_logger=Mock(return_value=Mock()))
+        for command, expected in (
+            ('MOVE_ABS 1024 -102 0', '39 21 00 04 9a ff 00 00 40 ff'),
+            ('MOVE_ABS 76 -1097 0', '39 21 4c 00 b7 fb 00 00 21 ff'),
+            ('MOVE_ABS 1930 -1054 18000', '39 21 8a 07 e2 fb 50 46 a3 ff'),
+            ('MOVE_ABS 0', '39 21 00 00 00 00 00 00 21 ff'),
+            ('MOVE_ABS 4', '39 21 04 00 00 00 00 00 25 ff'),
+        ):
+            with self.subTest(command=command):
+                SerialBridgeNode.cmd_callback(node, SimpleNamespace(data=command))
+                protocol._serial.write.assert_called_once()
+                self.assertEqual(self.frame(protocol, 10, 0x21), bytes.fromhex(expected))
+                protocol._serial.write.reset_mock()
+
+    def test_move_abs_rejects_zone_only_1_to_3_and_ambiguous_or_invalid_coordinates(self):
+        protocol = self.protocol()
+        logger = Mock()
+        node = SimpleNamespace(stm32=protocol, get_logger=lambda: logger)
+        for command in ('MOVE_ABS 1', 'MOVE_ABS 2', 'MOVE_ABS 3', 'MOVE_ABS 0 0 0',
+                        'MOVE_ABS 4 0 0', 'MOVE_ABS 32768 0 0', 'MOVE_ABS 30 -50 18001'):
+            with self.subTest(command=command):
+                SerialBridgeNode.cmd_callback(node, SimpleNamespace(data=command))
+                logger.error.assert_called_once()
+                logger.reset_mock()
+        protocol._serial.write.assert_not_called()
+
     def test_rawdata_rejects_depth_or_invalid_index_before_writing(self):
         protocol = self.protocol()
         for target in (-1, 4, 375, 1.5):
@@ -96,6 +128,79 @@ class SerialProtocolFrameTest(unittest.TestCase):
             with self.assertRaises(ValueError):
                 protocol.circle_centre_send(12, -50, 2, value)
         protocol._serial.write.assert_not_called()
+
+    def test_vision_obs_is_sixteen_bytes_with_xy_and_yaw(self):
+        protocol = self.protocol()
+        protocol._serial.write.side_effect = len
+        self.assertTrue(
+            protocol.vision_obs_send(
+                seq=12,
+                job=2,
+                target_type=2,
+                flags=0x01,
+                label=3,
+                x_mm=-125,
+                y_mm=340,
+                yaw_cdeg=-1234,
+                station=2,
+            )
+        )
+        frame = self.frame(protocol, 16, 0x35)
+        seq, job, type_flags, label, x, y, yaw, station, reserved = struct.unpack(
+            '<BBBBhhhBB', frame[2:-2]
+        )
+        self.assertEqual(
+            (seq, job, type_flags, label, x, y, yaw, station, reserved),
+            (12, 2, 0x21, 3, -125, 340, -1234, 2, 0),
+        )
+
+    def test_vision_obs_rejects_out_of_range_yaw(self):
+        protocol = self.protocol()
+        for bad_yaw in (-18001, 18001, 1.5):
+            with self.subTest(bad_yaw=bad_yaw):
+                self.assertFalse(protocol.vision_obs_send(1, 1, 1, 1, 1, 0, 0,
+                                                          yaw_cdeg=bad_yaw, station=1))
+        protocol._serial.write.assert_not_called()
+
+    def test_bridge_sends_invisible_observation_with_target_label_and_zero_coordinates(self):
+        protocol = self.protocol()
+        protocol._serial.write.side_effect = len
+        protocol.ring_shift_channel.block_visual = True
+        node = SimpleNamespace(stm32=protocol, get_logger=Mock(return_value=Mock()))
+        SerialBridgeNode.cmd_callback(node, SimpleNamespace(data='VISION_OBS 42 1 1 2 4 100 -50 120 1'))
+        frame = self.frame(protocol, 16, 0x35)
+        self.assertEqual(struct.unpack('<BBBBhhhBB', frame[2:-2]), (42, 1, 0x12, 4, 0, 0, 0, 1, 0))
+        protocol._serial.write.reset_mock()
+        SerialBridgeNode.cmd_callback(node, SimpleNamespace(data='RING_SHIFT 0 -260 6 1'))
+        protocol._serial.write.assert_not_called()
+
+    def test_nav_rejection_does_not_block_the_following_arrival(self):
+        protocol = self.protocol()
+        rejected = bytes.fromhex('39 2A 01 02 00 00 03 00 00 00 00 00 2A FF')
+        protocol._parse_rx_buffer(bytearray(rejected + protocol.RESP_MOVE_DONE))
+        self.assertEqual((protocol.last_nav_ack.event, protocol.last_nav_ack.reason), (2, 3))
+        self.assertTrue(protocol.is_car_reached)
+
+    def test_bridge_serial_loop_sends_vision_heartbeats_when_rx_is_idle(self):
+        protocol = self.protocol()
+        protocol.vision_heartbeat = True
+        protocol._serial.write.side_effect = len
+        protocol._rx_running = True
+        readings = iter((0.05, 0.1, 0.15, 0.2, 0.3, 0.4))
+        now = 0.0
+
+        def idle_read(_length):
+            nonlocal now
+            now = next(readings, None)
+            if now is None:
+                protocol._rx_running = False
+            return b''
+
+        protocol._serial.read.side_effect = idle_read
+        with patch.object(serial_protocol.time, 'monotonic', side_effect=lambda: now):
+            protocol._rx_loop()
+        frames = [bytes(call.args[0]).hex() for call in protocol._serial.write.call_args_list]
+        self.assertEqual(frames, ['393800000000000038ff', '393801000000000039ff', '39380200000000003aff'])
 
     def test_disconnected_protocol_does_not_write(self):
         protocol = self.protocol()

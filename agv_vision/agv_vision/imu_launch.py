@@ -33,7 +33,7 @@ def imu_arguments(default_enabled='false'):
         DeclareLaunchArgument('imu_port', default_value='/dev/ttyUSB1', description='IMU独立串口，不可与STM32串口相同'),
         DeclareLaunchArgument('imu_baud_rate', default_value='115200'),
         DeclareLaunchArgument('imu_config', default_value='', description='IMU驱动YAML；留空使用rcs_imu/config/rcs_imu.yaml'),
-        DeclareLaunchArgument('imu_algorithm_config', default_value='', description='解算YAML；留空使用rcs_location/config/rcs_location_algorithm.yaml'),
+        DeclareLaunchArgument('imu_algorithm_config', default_value='', description='解算YAML；留空使用rcs_imu/config/rcs_imu_algorithm.yaml'),
         DeclareLaunchArgument('imu_send_rate_hz', default_value='20.0'),
         DeclareLaunchArgument('imu_data_timeout_sec', default_value='0.25'),
     ]
@@ -41,12 +41,11 @@ def imu_arguments(default_enabled='false'):
 
 def _config(context, source_dir, argument, filename):
     path = str(_value(context, argument, '')).strip()
-    package = 'rcs_imu' if filename == 'rcs_imu.yaml' else 'rcs_location'
     if path:
         result = Path(path).expanduser()
     else:
-        sibling = Path(source_dir).parent / package / 'config' / filename
-        result = sibling if sibling.is_file() else Path(get_package_share_directory(package)) / 'config' / filename
+        sibling = Path(source_dir).parent / 'rcs_imu' / 'config' / filename
+        result = sibling if sibling.is_file() else Path(get_package_share_directory('rcs_imu')) / 'config' / filename
     result = result.resolve()
     if not result.is_file():
         raise RuntimeError('找不到IMU配置: ' + str(result))
@@ -56,7 +55,7 @@ def _config(context, source_dir, argument, filename):
 def imu_bridge_parameters(context, source_dir):
     if not _forward_enabled(context):
         return {'imu_forward_enabled': False}
-    config = _config(context, source_dir, 'imu_algorithm_config', 'rcs_location_algorithm.yaml')
+    config = _config(context, source_dir, 'imu_algorithm_config', 'rcs_imu_algorithm.yaml')
     with open(config) as stream:
         values = yaml.safe_load(stream)['rcs_location_algorithm']['ros__parameters']
     return {
@@ -96,17 +95,16 @@ def imu_nodes(context, source_dir, serial_port=None):
     if serial_port is not None and Path(imu_port).resolve() == Path(serial_port).resolve():
         raise RuntimeError('IMU与STM32不能占用同一串口，请分别指定imu_port和serial_port')
     validate_imu_port(imu_port)
-    for package in ('rcs_imu', 'rcs_location'):
-        try:
-            get_package_prefix(package)
-        except LookupError as error:
-            raise RuntimeError('请先 colcon build --packages-up-to agv_vision，'
-                               '再 source install/setup.bash') from error
+    try:
+        get_package_prefix('rcs_imu')
+    except LookupError as error:
+        raise RuntimeError('请先 colcon build --packages-up-to agv_vision，'
+                           '再 source install/setup.bash') from error
     return [
         Node(package='rcs_imu', executable='rcs_imu_node', name='rcs_imu', output='screen',
              parameters=[_config(context, source_dir, 'imu_config', 'rcs_imu.yaml'),
                          {'port': imu_port, 'baudrate': int(_value(context, 'imu_baud_rate', '115200'))}]),
-        Node(package='rcs_location', executable='rcs_location_algorithm_node',
+        Node(package='rcs_imu', executable='rcs_imu_algorithm_node',
              name='rcs_location_algorithm', output='screen',
-             parameters=[_config(context, source_dir, 'imu_algorithm_config', 'rcs_location_algorithm.yaml')]),
+             parameters=[_config(context, source_dir, 'imu_algorithm_config', 'rcs_imu_algorithm.yaml')]),
     ]

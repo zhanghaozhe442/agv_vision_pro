@@ -1,0 +1,2184 @@
+[
+  {
+    "index": 1,
+    "photo": "usb_20261206_231553_924.jpg",
+    "split": "train",
+    "boxes": [
+      [
+        223,
+        142,
+        341,
+        382
+      ]
+    ],
+    "label_source": [
+      "grabcut"
+    ]
+  },
+  {
+    "index": 2,
+    "photo": "usb_20261206_231555_207.jpg",
+    "split": "train",
+    "boxes": [
+      [
+        237,
+        135,
+        353,
+        374
+      ]
+    ],
+    "label_source": [
+      "grabcut"
+    ]
+  },
+  {
+    "index": 3,
+    "photo": "usb_20261206_231556_834.jpg",
+    "split": "train",
+    "boxes": [
+      [
+        250,
+        93,
+        371,
+        338
+      ]
+    ],
+    "label_source": [
+      "grabcut"
+    ]
+  },
+  {
+    "index": 4,
+    "photo": "usb_20261206_231557_795.jpg",
+    "split": "train",
+    "boxes": [
+      [
+        237,
+        103,
+        363,
+        354
+      ]
+    ],
+    "label_source": [
+      "grabcut"
+    ]
+  },
+  {
+    "index": 5,
+    "photo": "usb_20261206_231559_155.jpg",
+    "split": "train",
+    "boxes": [
+      [
+        227,
+        115,
+        348,
+        344
+      ]
+    ],
+    "label_source": [
+      "grabcut"
+    ]
+  },
+  {
+    "index": 6,
+    "photo": "usb_20261206_231611_231.jpg",
+    "split": "train",
+    "boxes": [
+      [
+        295,
+        189,
+        386,
+        355
+      ]
+    ],
+    "label_source": [
+      "grabcut"
+    ]
+  },
+  {
+    "index": 7,
+    "photo": "usb_20261206_231612_027.jpg",
+    "split": "train",
+    "boxes": [
+      [
+        239,
+        151,
+        338,
+        340
+      ]
+    ],
+    "label_source": [
+      "grabcut"
+    ]
+  },
+  {
+    "index": 8,
+    "photo": "usb_20261206_231613_291.jpg",
+    "split": "train",
+    "boxes": [
+      [
+        231,
+        188,
+        332,
+        353
+      ]
+    ],
+    "label_source": [
+      "grabcut"
+    ]
+  },
+  {
+    "index": 9,
+    "photo": "usb_20261206_231614_846.jpg",
+    "split": "train",
+    "boxes": [
+      [
+        252,
+        142,
+        345,
+        343
+      ]
+    ],
+    "label_source": [
+      "grabcut"
+    ]
+  },
+  {
+    "index": 10,
+    "photo": "usb_20261206_231618_331.jpg",
+    "split": "train",
+    "boxes": [
+      [
+        323,
+        154,
+        402,
+        315
+      ]
+    ],
+    "label_source": [
+      "grabcut"
+    ]
+  },
+  {
+    "index": 11,
+    "photo": "usb_20261206_231620_423.jpg",
+    "split": "train",
+    "boxes": [
+      [
+        405,
+        114,
+        536,
+        332
+      ]
+    ],
+    "label_source": [
+      "grabcut"
+    ]
+  },
+  {
+    "index": 12,
+    "photo": "usb_20261206_231621_483.jpg",
+    "split": "train",
+    "boxes": [
+      [
+        230,
+        141,
+        383,
+        379
+      ]
+    ],
+    "label_source": [
+      "grabcut"
+    ]
+  },
+  {
+    "index": 13,
+    "photo": "usb_20261206_231622_447.jpg",
+    "split": "train",
+    "boxes": [
+      [
+        288,
+        168,
+        396,
+        378
+      ]
+    ],
+    "label_source": [
+      "grabcut"
+    ]
+  },
+  {
+    "index": 14,
+    "photo": "usb_20261206_231623_443.jpg",
+    "split": "train",
+    "boxes": [
+      [
+        238,
+        166,
+        366,
+        382
+      ]
+    ],
+    "label_source": [
+      "grabcut"
+    ]
+  },
+  {
+    "index": 15,
+    "photo": "usb_20261206_231627_059.jpg",
+    "split": "train",
+    "boxes": [
+      [
+        252,
+        161,
+        342,
+        362
+      ]
+    ],
+    "label_source": [
+      "seed"
+    ]
+  },
+  {
+    "index": 16,
+    "photo": "usb_20261206_231630_111.jpg",
+    "split": "train",
+    "boxes": [
+      [
+        276,
+        162,
+        377,
+        348
+      ]
+    ],
+    "label_source": [
+      "grabcut"
+    ]
+  },
+  {
+    "index": 17,
+    "photo": "usb_20261206_231651_311.jpg",
+    "split": "test",
+    "boxes": [
+      [
+        352,
+        205,
+        391,
+        275
+      ]
+    ],
+    "label_source": [
+      "grabcut"
+    ]
+  },
+  {
+    "index": 18,
+    "photo": "usb_20261206_231655_027.jpg",
+    "split": "test",
+    "boxes": [
+      [
+        256,
+        248,
+        310,
+        346
+      ]
+    ],
+    "label_source": [
+      "seed"
+    ]
+  },
+  {
+    "index": 19,
+    "photo": "usb_20261206_231656_451.jpg",
+    "split": "test",
+    "boxes": [
+      [
+        328,
+        244,
+        366,
+        320
+      ]
+    ],
+    "label_source": [
+      "seed"
+    ]
+  },
+  {
+    "index": 20,
+    "photo": "usb_20261206_231658_243.jpg",
+    "split": "test",
+    "boxes": [
+      [
+        379,
+        243,
+        438,
+        332
+      ]
+    ],
+    "label_source": [
+      "grabcut"
+    ]
+  },
+  {
+    "index": 21,
+    "photo": "usb_20261206_231701_131.jpg",
+    "split": "test",
+    "boxes": [
+      [
+        352,
+        328,
+        398,
+        418
+      ]
+    ],
+    "label_source": [
+      "seed"
+    ]
+  },
+  {
+    "index": 22,
+    "photo": "usb_20261206_231703_684.jpg",
+    "split": "test",
+    "boxes": [
+      [
+        290,
+        302,
+        346,
+        402
+      ]
+    ],
+    "label_source": [
+      "seed"
+    ]
+  },
+  {
+    "index": 23,
+    "photo": "usb_20261206_231718_283.jpg",
+    "split": "val",
+    "boxes": [
+      [
+        237,
+        132,
+        316,
+        305
+      ]
+    ],
+    "label_source": [
+      "seed"
+    ]
+  },
+  {
+    "index": 24,
+    "photo": "usb_20261206_231719_279.jpg",
+    "split": "val",
+    "boxes": [
+      [
+        349,
+        125,
+        442,
+        312
+      ]
+    ],
+    "label_source": [
+      "seed"
+    ]
+  },
+  {
+    "index": 25,
+    "photo": "usb_20261206_231720_803.jpg",
+    "split": "val",
+    "boxes": [
+      [
+        282,
+        111,
+        383,
+        270
+      ]
+    ],
+    "label_source": [
+      "grabcut"
+    ]
+  },
+  {
+    "index": 26,
+    "photo": "usb_20261206_231722_564.jpg",
+    "split": "val",
+    "boxes": [
+      [
+        349,
+        139,
+        439,
+        316
+      ]
+    ],
+    "label_source": [
+      "seed"
+    ]
+  },
+  {
+    "index": 27,
+    "photo": "usb_20261206_231724_551.jpg",
+    "split": "val",
+    "boxes": [
+      [
+        127,
+        165,
+        230,
+        358
+      ]
+    ],
+    "label_source": [
+      "grabcut"
+    ]
+  },
+  {
+    "index": 28,
+    "photo": "usb_20261206_231725_947.jpg",
+    "split": "val",
+    "boxes": [
+      [
+        322,
+        183,
+        442,
+        401
+      ]
+    ],
+    "label_source": [
+      "grabcut"
+    ]
+  },
+  {
+    "index": 29,
+    "photo": "usb_20261206_231728_868.jpg",
+    "split": "val",
+    "boxes": [
+      [
+        221,
+        174,
+        318,
+        379
+      ]
+    ],
+    "label_source": [
+      "grabcut"
+    ]
+  },
+  {
+    "index": 30,
+    "photo": "usb_20261206_231736_996.jpg",
+    "split": "train",
+    "boxes": [
+      [
+        252,
+        269,
+        279,
+        318
+      ]
+    ],
+    "label_source": [
+      "grabcut"
+    ]
+  },
+  {
+    "index": 31,
+    "photo": "usb_20261206_231738_124.jpg",
+    "split": "train",
+    "boxes": [
+      [
+        271,
+        244,
+        298,
+        292
+      ]
+    ],
+    "label_source": [
+      "grabcut"
+    ]
+  },
+  {
+    "index": 32,
+    "photo": "usb_20261206_231739_879.jpg",
+    "split": "train",
+    "boxes": [
+      [
+        271,
+        254,
+        294,
+        288
+      ]
+    ],
+    "label_source": [
+      "grabcut"
+    ]
+  },
+  {
+    "index": 33,
+    "photo": "usb_20261206_231741_804.jpg",
+    "split": "train",
+    "boxes": [
+      [
+        230,
+        242,
+        256,
+        282
+      ]
+    ],
+    "label_source": [
+      "seed"
+    ]
+  },
+  {
+    "index": 34,
+    "photo": "usb_20261206_231744_096.jpg",
+    "split": "train",
+    "boxes": [
+      [
+        292,
+        216,
+        314,
+        256
+      ]
+    ],
+    "label_source": [
+      "seed"
+    ]
+  },
+  {
+    "index": 35,
+    "photo": "usb_20261206_231745_288.jpg",
+    "split": "train",
+    "boxes": [
+      [
+        273,
+        223,
+        298,
+        265
+      ]
+    ],
+    "label_source": [
+      "grabcut"
+    ]
+  },
+  {
+    "index": 36,
+    "photo": "usb_20261206_231746_880.jpg",
+    "split": "train",
+    "boxes": [
+      [
+        255,
+        178,
+        289,
+        227
+      ]
+    ],
+    "label_source": [
+      "grabcut"
+    ]
+  },
+  {
+    "index": 37,
+    "photo": "usb_20261206_231755_440.jpg",
+    "split": "train",
+    "boxes": [
+      [
+        324,
+        272,
+        346,
+        314
+      ]
+    ],
+    "label_source": [
+      "grabcut"
+    ]
+  },
+  {
+    "index": 38,
+    "photo": "usb_20261206_231756_504.jpg",
+    "split": "train",
+    "boxes": [
+      [
+        261,
+        232,
+        283,
+        273
+      ]
+    ],
+    "label_source": [
+      "grabcut"
+    ]
+  },
+  {
+    "index": 39,
+    "photo": "usb_20261206_231757_864.jpg",
+    "split": "train",
+    "boxes": [
+      [
+        389,
+        291,
+        411,
+        335
+      ]
+    ],
+    "label_source": [
+      "grabcut"
+    ]
+  },
+  {
+    "index": 40,
+    "photo": "usb_20261206_231759_656.jpg",
+    "split": "train",
+    "boxes": [
+      [
+        51,
+        191,
+        81,
+        238
+      ]
+    ],
+    "label_source": [
+      "grabcut"
+    ]
+  },
+  {
+    "index": 41,
+    "photo": "usb_20261206_231802_440.jpg",
+    "split": "train",
+    "boxes": [
+      [
+        152,
+        292,
+        177,
+        338
+      ]
+    ],
+    "label_source": [
+      "grabcut"
+    ]
+  },
+  {
+    "index": 42,
+    "photo": "usb_20261206_231803_404.jpg",
+    "split": "train",
+    "boxes": [
+      [
+        309,
+        250,
+        331,
+        293
+      ]
+    ],
+    "label_source": [
+      "grabcut"
+    ]
+  },
+  {
+    "index": 43,
+    "photo": "usb_20261206_231804_696.jpg",
+    "split": "train",
+    "boxes": [
+      [
+        251,
+        92,
+        275,
+        138
+      ]
+    ],
+    "label_source": [
+      "grabcut"
+    ]
+  },
+  {
+    "index": 44,
+    "photo": "usb_20261206_231811_000.jpg",
+    "split": "train",
+    "boxes": [
+      [
+        356,
+        252,
+        420,
+        368
+      ]
+    ],
+    "label_source": [
+      "grabcut"
+    ]
+  },
+  {
+    "index": 45,
+    "photo": "usb_20261206_231901_472.jpg",
+    "split": "train",
+    "boxes": [
+      [
+        294,
+        214,
+        306,
+        237
+      ]
+    ],
+    "label_source": [
+      "grabcut"
+    ]
+  },
+  {
+    "index": 46,
+    "photo": "usb_20261206_231903_032.jpg",
+    "split": "train",
+    "boxes": [
+      [
+        356,
+        192,
+        372,
+        220
+      ]
+    ],
+    "label_source": [
+      "seed"
+    ]
+  },
+  {
+    "index": 47,
+    "photo": "usb_20261206_231905_420.jpg",
+    "split": "train",
+    "boxes": [
+      [
+        396,
+        186,
+        412,
+        216
+      ]
+    ],
+    "label_source": [
+      "seed"
+    ]
+  },
+  {
+    "index": 48,
+    "photo": "usb_20261206_232020_029.jpg",
+    "split": "val",
+    "boxes": [
+      [
+        129,
+        170,
+        151,
+        201
+      ],
+      [
+        469,
+        186,
+        513,
+        259
+      ]
+    ],
+    "label_source": [
+      "grabcut",
+      "grabcut"
+    ]
+  },
+  {
+    "index": 49,
+    "photo": "usb_20261206_232021_093.jpg",
+    "split": "val",
+    "boxes": [
+      [
+        229,
+        187,
+        247,
+        217
+      ],
+      [
+        583,
+        194,
+        634,
+        274
+      ]
+    ],
+    "label_source": [
+      "grabcut",
+      "grabcut"
+    ]
+  },
+  {
+    "index": 50,
+    "photo": "usb_20261206_232021_821.jpg",
+    "split": "val",
+    "boxes": [
+      [
+        111,
+        138,
+        136,
+        171
+      ],
+      [
+        447,
+        181,
+        505,
+        251
+      ]
+    ],
+    "label_source": [
+      "grabcut",
+      "grabcut"
+    ]
+  },
+  {
+    "index": 51,
+    "photo": "usb_20261206_232022_553.jpg",
+    "split": "val",
+    "boxes": [
+      [
+        32,
+        103,
+        58,
+        134
+      ],
+      [
+        380,
+        165,
+        433,
+        231
+      ]
+    ],
+    "label_source": [
+      "grabcut",
+      "grabcut"
+    ]
+  },
+  {
+    "index": 52,
+    "photo": "usb_20261206_232024_013.jpg",
+    "split": "val",
+    "boxes": [
+      [
+        153,
+        173,
+        178,
+        219
+      ],
+      [
+        507,
+        186,
+        551,
+        261
+      ]
+    ],
+    "label_source": [
+      "grabcut",
+      "grabcut"
+    ]
+  },
+  {
+    "index": 53,
+    "photo": "usb_20261206_232024_909.jpg",
+    "split": "val",
+    "boxes": [
+      [
+        208,
+        176,
+        232,
+        226
+      ],
+      [
+        576,
+        192,
+        625,
+        272
+      ]
+    ],
+    "label_source": [
+      "seed",
+      "grabcut"
+    ]
+  },
+  {
+    "index": 54,
+    "photo": "usb_20261206_232026_001.jpg",
+    "split": "val",
+    "boxes": [
+      [
+        181,
+        253,
+        202,
+        288
+      ],
+      [
+        539,
+        295,
+        588,
+        379
+      ]
+    ],
+    "label_source": [
+      "grabcut",
+      "grabcut"
+    ]
+  },
+  {
+    "index": 55,
+    "photo": "usb_20261206_232027_397.jpg",
+    "split": "val",
+    "boxes": [
+      [
+        31,
+        197,
+        58,
+        250
+      ],
+      [
+        398,
+        241,
+        436,
+        313
+      ]
+    ],
+    "label_source": [
+      "grabcut",
+      "grabcut"
+    ]
+  },
+  {
+    "index": 56,
+    "photo": "usb_20261206_232028_856.jpg",
+    "split": "val",
+    "boxes": [
+      [
+        194,
+        229,
+        219,
+        278
+      ],
+      [
+        570,
+        255,
+        617,
+        339
+      ]
+    ],
+    "label_source": [
+      "grabcut",
+      "grabcut"
+    ]
+  },
+  {
+    "index": 57,
+    "photo": "usb_20261206_232030_449.jpg",
+    "split": "val",
+    "boxes": [
+      [
+        158,
+        119,
+        180,
+        159
+      ],
+      [
+        517,
+        139,
+        567,
+        217
+      ]
+    ],
+    "label_source": [
+      "grabcut",
+      "grabcut"
+    ]
+  },
+  {
+    "index": 58,
+    "photo": "usb_20261206_232031_741.jpg",
+    "split": "val",
+    "boxes": [
+      [
+        127,
+        216,
+        153,
+        266
+      ],
+      [
+        487,
+        252,
+        529,
+        329
+      ]
+    ],
+    "label_source": [
+      "grabcut",
+      "grabcut"
+    ]
+  },
+  {
+    "index": 59,
+    "photo": "usb_20261206_232042_225.jpg",
+    "split": "train",
+    "boxes": [
+      [
+        399,
+        231,
+        418,
+        267
+      ]
+    ],
+    "label_source": [
+      "grabcut"
+    ]
+  },
+  {
+    "index": 60,
+    "photo": "usb_20261206_232043_653.jpg",
+    "split": "train",
+    "boxes": [
+      [
+        301,
+        231,
+        319,
+        261
+      ],
+      [
+        575,
+        224,
+        596,
+        250
+      ]
+    ],
+    "label_source": [
+      "grabcut",
+      "grabcut"
+    ]
+  },
+  {
+    "index": 61,
+    "photo": "usb_20261206_232045_045.jpg",
+    "split": "train",
+    "boxes": [
+      [
+        228,
+        238,
+        246,
+        267
+      ],
+      [
+        494,
+        239,
+        513,
+        266
+      ]
+    ],
+    "label_source": [
+      "grabcut",
+      "grabcut"
+    ]
+  },
+  {
+    "index": 62,
+    "photo": "usb_20261206_232046_869.jpg",
+    "split": "train",
+    "boxes": [
+      [
+        181,
+        162,
+        202,
+        199
+      ],
+      [
+        447,
+        151,
+        470,
+        179
+      ]
+    ],
+    "label_source": [
+      "grabcut",
+      "grabcut"
+    ]
+  },
+  {
+    "index": 63,
+    "photo": "usb_20261206_232048_497.jpg",
+    "split": "train",
+    "boxes": [
+      [
+        128,
+        156,
+        150,
+        196
+      ],
+      [
+        420,
+        162,
+        452,
+        194
+      ]
+    ],
+    "label_source": [
+      "grabcut",
+      "seed"
+    ]
+  },
+  {
+    "index": 64,
+    "photo": "usb_20261206_232100_309.jpg",
+    "split": "train",
+    "boxes": [
+      [
+        283,
+        207,
+        304,
+        248
+      ],
+      [
+        397,
+        167,
+        417,
+        192
+      ]
+    ],
+    "label_source": [
+      "grabcut",
+      "grabcut"
+    ]
+  },
+  {
+    "index": 65,
+    "photo": "usb_20261206_232107_873.jpg",
+    "split": "train",
+    "boxes": [
+      [
+        579,
+        192,
+        609,
+        241
+      ]
+    ],
+    "label_source": [
+      "grabcut"
+    ]
+  },
+  {
+    "index": 66,
+    "photo": "usb_20261206_232110_398.jpg",
+    "split": "train",
+    "boxes": [
+      [
+        450,
+        191,
+        472,
+        233
+      ]
+    ],
+    "label_source": [
+      "grabcut"
+    ]
+  },
+  {
+    "index": 67,
+    "photo": "usb_20261206_232120_417.jpg",
+    "split": "train",
+    "boxes": [
+      [
+        194,
+        182,
+        209,
+        208
+      ],
+      [
+        391,
+        198,
+        411,
+        236
+      ]
+    ],
+    "label_source": [
+      "grabcut",
+      "grabcut"
+    ]
+  },
+  {
+    "index": 68,
+    "photo": "usb_20261206_232121_177.jpg",
+    "split": "train",
+    "boxes": [
+      [
+        153,
+        172,
+        168,
+        196
+      ],
+      [
+        349,
+        201,
+        368,
+        238
+      ]
+    ],
+    "label_source": [
+      "grabcut",
+      "grabcut"
+    ]
+  },
+  {
+    "index": 69,
+    "photo": "usb_20261206_232121_909.jpg",
+    "split": "train",
+    "boxes": [
+      [
+        248,
+        148,
+        268,
+        180
+      ],
+      [
+        449,
+        147,
+        471,
+        187
+      ]
+    ],
+    "label_source": [
+      "seed",
+      "grabcut"
+    ]
+  },
+  {
+    "index": 70,
+    "photo": "usb_20261206_232122_805.jpg",
+    "split": "train",
+    "boxes": [
+      [
+        292,
+        160,
+        314,
+        190
+      ],
+      [
+        493,
+        183,
+        516,
+        223
+      ]
+    ],
+    "label_source": [
+      "seed",
+      "grabcut"
+    ]
+  },
+  {
+    "index": 71,
+    "photo": "usb_20261206_232123_665.jpg",
+    "split": "train",
+    "boxes": [
+      [
+        277,
+        194,
+        292,
+        218
+      ],
+      [
+        477,
+        216,
+        499,
+        257
+      ]
+    ],
+    "label_source": [
+      "grabcut",
+      "grabcut"
+    ]
+  },
+  {
+    "index": 72,
+    "photo": "usb_20261206_232132_769.jpg",
+    "split": "train",
+    "boxes": [
+      [
+        163,
+        318,
+        200,
+        382
+      ],
+      [
+        540,
+        239,
+        562,
+        277
+      ]
+    ],
+    "label_source": [
+      "grabcut",
+      "grabcut"
+    ]
+  },
+  {
+    "index": 73,
+    "photo": "usb_20261206_232133_432.jpg",
+    "split": "train",
+    "boxes": [
+      [
+        136,
+        249,
+        174,
+        312
+      ],
+      [
+        513,
+        185,
+        537,
+        222
+      ]
+    ],
+    "label_source": [
+      "grabcut",
+      "grabcut"
+    ]
+  },
+  {
+    "index": 74,
+    "photo": "usb_20261206_232134_297.jpg",
+    "split": "train",
+    "boxes": [
+      [
+        89,
+        265,
+        127,
+        330
+      ],
+      [
+        473,
+        211,
+        496,
+        247
+      ]
+    ],
+    "label_source": [
+      "grabcut",
+      "grabcut"
+    ]
+  },
+  {
+    "index": 75,
+    "photo": "usb_20261206_232135_025.jpg",
+    "split": "train",
+    "boxes": [
+      [
+        186,
+        268,
+        221,
+        329
+      ],
+      [
+        571,
+        205,
+        597,
+        244
+      ]
+    ],
+    "label_source": [
+      "grabcut",
+      "grabcut"
+    ]
+  },
+  {
+    "index": 76,
+    "photo": "usb_20261206_232136_421.jpg",
+    "split": "train",
+    "boxes": [
+      [
+        100,
+        353,
+        142,
+        423
+      ],
+      [
+        488,
+        262,
+        507,
+        298
+      ]
+    ],
+    "label_source": [
+      "grabcut",
+      "grabcut"
+    ]
+  },
+  {
+    "index": 77,
+    "photo": "usb_20261206_232137_382.jpg",
+    "split": "train",
+    "boxes": [
+      [
+        156,
+        218,
+        196,
+        279
+      ],
+      [
+        539,
+        135,
+        564,
+        175
+      ]
+    ],
+    "label_source": [
+      "grabcut",
+      "grabcut"
+    ]
+  },
+  {
+    "index": 78,
+    "photo": "usb_20261206_232138_345.jpg",
+    "split": "train",
+    "boxes": [
+      [
+        47,
+        254,
+        97,
+        322
+      ],
+      [
+        438,
+        161,
+        457,
+        196
+      ]
+    ],
+    "label_source": [
+      "grabcut",
+      "grabcut"
+    ]
+  },
+  {
+    "index": 79,
+    "photo": "usb_20261206_232139_438.jpg",
+    "split": "train",
+    "boxes": [
+      [
+        204,
+        231,
+        243,
+        291
+      ],
+      [
+        593,
+        135,
+        619,
+        176
+      ]
+    ],
+    "label_source": [
+      "grabcut",
+      "grabcut"
+    ]
+  },
+  {
+    "index": 80,
+    "photo": "usb_20261206_232140_502.jpg",
+    "split": "train",
+    "boxes": [
+      [
+        80,
+        254,
+        121,
+        318
+      ],
+      [
+        468,
+        194,
+        489,
+        230
+      ]
+    ],
+    "label_source": [
+      "grabcut",
+      "grabcut"
+    ]
+  },
+  {
+    "index": 81,
+    "photo": "usb_20261206_232141_462.jpg",
+    "split": "train",
+    "boxes": [
+      [
+        67,
+        336,
+        106,
+        406
+      ],
+      [
+        463,
+        273,
+        484,
+        309
+      ]
+    ],
+    "label_source": [
+      "grabcut",
+      "grabcut"
+    ]
+  },
+  {
+    "index": 82,
+    "photo": "usb_20261206_232142_457.jpg",
+    "split": "train",
+    "boxes": [
+      [
+        8,
+        280,
+        55,
+        350
+      ],
+      [
+        414,
+        211,
+        433,
+        247
+      ]
+    ],
+    "label_source": [
+      "grabcut",
+      "grabcut"
+    ]
+  },
+  {
+    "index": 83,
+    "photo": "usb_20261206_232143_817.jpg",
+    "split": "train",
+    "boxes": [
+      [
+        211,
+        288,
+        247,
+        348
+      ],
+      [
+        601,
+        205,
+        627,
+        245
+      ]
+    ],
+    "label_source": [
+      "grabcut",
+      "grabcut"
+    ]
+  },
+  {
+    "index": 84,
+    "photo": "usb_20261206_232144_781.jpg",
+    "split": "train",
+    "boxes": [
+      [
+        65,
+        352,
+        105,
+        423
+      ],
+      [
+        463,
+        275,
+        481,
+        311
+      ]
+    ],
+    "label_source": [
+      "grabcut",
+      "grabcut"
+    ]
+  },
+  {
+    "index": 85,
+    "photo": "usb_20261206_232145_409.jpg",
+    "split": "train",
+    "boxes": [
+      [
+        85,
+        296,
+        126,
+        361
+      ],
+      [
+        473,
+        221,
+        494,
+        257
+      ]
+    ],
+    "label_source": [
+      "grabcut",
+      "grabcut"
+    ]
+  },
+  {
+    "index": 86,
+    "photo": "usb_20261206_232146_074.jpg",
+    "split": "train",
+    "boxes": [
+      [
+        113,
+        231,
+        153,
+        293
+      ],
+      [
+        497,
+        161,
+        520,
+        199
+      ]
+    ],
+    "label_source": [
+      "grabcut",
+      "grabcut"
+    ]
+  },
+  {
+    "index": 87,
+    "photo": "usb_20261206_232146_573.jpg",
+    "split": "train",
+    "boxes": [
+      [
+        101,
+        207,
+        147,
+        274
+      ],
+      [
+        488,
+        135,
+        511,
+        173
+      ]
+    ],
+    "label_source": [
+      "grabcut",
+      "grabcut"
+    ]
+  },
+  {
+    "index": 88,
+    "photo": "usb_20261206_232147_369.jpg",
+    "split": "train",
+    "boxes": [
+      [
+        30,
+        247,
+        78,
+        313
+      ],
+      [
+        422,
+        158,
+        450,
+        202
+      ]
+    ],
+    "label_source": [
+      "grabcut",
+      "seed"
+    ]
+  },
+  {
+    "index": 89,
+    "photo": "usb_20261206_232148_229.jpg",
+    "split": "train",
+    "boxes": [
+      [
+        0,
+        255,
+        47,
+        324
+      ],
+      [
+        404,
+        169,
+        423,
+        204
+      ]
+    ],
+    "label_source": [
+      "grabcut",
+      "grabcut"
+    ]
+  },
+  {
+    "index": 90,
+    "photo": "usb_20261206_232202_369.jpg",
+    "split": "test",
+    "boxes": [
+      [
+        201,
+        238,
+        301,
+        397
+      ],
+      [
+        591,
+        247,
+        623,
+        291
+      ]
+    ],
+    "label_source": [
+      "grabcut",
+      "grabcut"
+    ]
+  },
+  {
+    "index": 91,
+    "photo": "usb_20261206_232204_889.jpg",
+    "split": "test",
+    "boxes": [
+      [
+        394,
+        227,
+        426,
+        276
+      ]
+    ],
+    "label_source": [
+      "grabcut"
+    ]
+  },
+  {
+    "index": 92,
+    "photo": "usb_20261206_232206_650.jpg",
+    "split": "test",
+    "boxes": [
+      [
+        23,
+        231,
+        135,
+        413
+      ],
+      [
+        555,
+        231,
+        594,
+        275
+      ]
+    ],
+    "label_source": [
+      "grabcut",
+      "grabcut"
+    ]
+  },
+  {
+    "index": 93,
+    "photo": "usb_20261206_232207_942.jpg",
+    "split": "test",
+    "boxes": [
+      [
+        23,
+        239,
+        137,
+        421
+      ],
+      [
+        567,
+        238,
+        601,
+        282
+      ]
+    ],
+    "label_source": [
+      "grabcut",
+      "grabcut"
+    ]
+  },
+  {
+    "index": 94,
+    "photo": "usb_20261206_232237_734.jpg",
+    "split": "train",
+    "boxes": [
+      [
+        223,
+        137,
+        280,
+        255
+      ]
+    ],
+    "label_source": [
+      "grabcut"
+    ]
+  },
+  {
+    "index": 95,
+    "photo": "usb_20261206_232239_621.jpg",
+    "split": "train",
+    "boxes": [
+      [
+        270,
+        137,
+        334,
+        271
+      ]
+    ],
+    "label_source": [
+      "grabcut"
+    ]
+  },
+  {
+    "index": 96,
+    "photo": "usb_20261206_232246_954.jpg",
+    "split": "train",
+    "boxes": [
+      [
+        254,
+        201,
+        275,
+        242
+      ]
+    ],
+    "label_source": [
+      "grabcut"
+    ]
+  },
+  {
+    "index": 97,
+    "photo": "usb_20261206_232247_950.jpg",
+    "split": "train",
+    "boxes": [
+      [
+        191,
+        197,
+        215,
+        241
+      ]
+    ],
+    "label_source": [
+      "grabcut"
+    ]
+  },
+  {
+    "index": 98,
+    "photo": "usb_20261206_232248_746.jpg",
+    "split": "train",
+    "boxes": [
+      [
+        380,
+        197,
+        409,
+        245
+      ]
+    ],
+    "label_source": [
+      "grabcut"
+    ]
+  },
+  {
+    "index": 99,
+    "photo": "usb_20261206_232249_642.jpg",
+    "split": "train",
+    "boxes": [
+      [
+        192,
+        196,
+        216,
+        241
+      ]
+    ],
+    "label_source": [
+      "grabcut"
+    ]
+  },
+  {
+    "index": 100,
+    "photo": "usb_20261206_232250_437.jpg",
+    "split": "train",
+    "boxes": [
+      [
+        339,
+        201,
+        363,
+        246
+      ]
+    ],
+    "label_source": [
+      "grabcut"
+    ]
+  },
+  {
+    "index": 101,
+    "photo": "usb_20261206_232251_465.jpg",
+    "split": "train",
+    "boxes": [
+      [
+        358,
+        207,
+        383,
+        253
+      ]
+    ],
+    "label_source": [
+      "grabcut"
+    ]
+  },
+  {
+    "index": 102,
+    "photo": "usb_20261206_232252_594.jpg",
+    "split": "train",
+    "boxes": [
+      [
+        301,
+        175,
+        325,
+        227
+      ]
+    ],
+    "label_source": [
+      "grabcut"
+    ]
+  },
+  {
+    "index": 103,
+    "photo": "usb_20261206_232254_154.jpg",
+    "split": "train",
+    "boxes": [
+      [
+        194,
+        196,
+        218,
+        241
+      ]
+    ],
+    "label_source": [
+      "grabcut"
+    ]
+  },
+  {
+    "index": 104,
+    "photo": "usb_20261206_232257_206.jpg",
+    "split": "train",
+    "boxes": [
+      [
+        494,
+        265,
+        520,
+        313
+      ]
+    ],
+    "label_source": [
+      "grabcut"
+    ]
+  },
+  {
+    "index": 105,
+    "photo": "usb_20261206_232258_002.jpg",
+    "split": "train",
+    "boxes": [
+      [
+        405,
+        243,
+        428,
+        289
+      ]
+    ],
+    "label_source": [
+      "grabcut"
+    ]
+  },
+  {
+    "index": 106,
+    "photo": "usb_20261206_232302_566.jpg",
+    "split": "train",
+    "boxes": [
+      [
+        366,
+        189,
+        390,
+        237
+      ]
+    ],
+    "label_source": [
+      "grabcut"
+    ]
+  },
+  {
+    "index": 107,
+    "photo": "usb_20261206_232303_729.jpg",
+    "split": "train",
+    "boxes": [
+      [
+        469,
+        175,
+        502,
+        227
+      ]
+    ],
+    "label_source": [
+      "grabcut"
+    ]
+  },
+  {
+    "index": 108,
+    "photo": "usb_20261206_232305_485.jpg",
+    "split": "train",
+    "boxes": [
+      [
+        206,
+        186,
+        233,
+        238
+      ]
+    ],
+    "label_source": [
+      "grabcut"
+    ]
+  },
+  {
+    "index": 109,
+    "photo": "usb_20261206_232306_350.jpg",
+    "split": "train",
+    "boxes": [
+      [
+        209,
+        186,
+        236,
+        238
+      ]
+    ],
+    "label_source": [
+      "grabcut"
+    ]
+  },
+  {
+    "index": 110,
+    "photo": "usb_20261206_232313_646.jpg",
+    "split": "train",
+    "boxes": [
+      [
+        204,
+        202,
+        228,
+        243
+      ]
+    ],
+    "label_source": [
+      "grabcut"
+    ]
+  },
+  {
+    "index": 111,
+    "photo": "usb_20261206_232315_338.jpg",
+    "split": "train",
+    "boxes": [
+      [
+        212,
+        195,
+        237,
+        242
+      ]
+    ],
+    "label_source": [
+      "grabcut"
+    ]
+  },
+  {
+    "index": 112,
+    "photo": "usb_20261206_232322_630.jpg",
+    "split": "test",
+    "boxes": [
+      [
+        346,
+        199,
+        369,
+        241
+      ]
+    ],
+    "label_source": [
+      "grabcut"
+    ]
+  },
+  {
+    "index": 113,
+    "photo": "usb_20261206_232323_590.jpg",
+    "split": "test",
+    "boxes": [
+      [
+        401,
+        198,
+        424,
+        242
+      ]
+    ],
+    "label_source": [
+      "grabcut"
+    ]
+  },
+  {
+    "index": 114,
+    "photo": "usb_20261206_232325_714.jpg",
+    "split": "test",
+    "boxes": [
+      [
+        426,
+        195,
+        449,
+        240
+      ]
+    ],
+    "label_source": [
+      "grabcut"
+    ]
+  },
+  {
+    "index": 115,
+    "photo": "usb_20261206_232328_470.jpg",
+    "split": "test",
+    "boxes": [
+      [
+        476,
+        194,
+        513,
+        242
+      ]
+    ],
+    "label_source": [
+      "grabcut"
+    ]
+  },
+  {
+    "index": 116,
+    "photo": "usb_20261206_232329_561.jpg",
+    "split": "test",
+    "boxes": [
+      [
+        492,
+        194,
+        519,
+        243
+      ]
+    ],
+    "label_source": [
+      "grabcut"
+    ]
+  },
+  {
+    "index": 117,
+    "photo": "usb_20261206_232330_394.jpg",
+    "split": "test",
+    "boxes": [
+      [
+        295,
+        191,
+        320,
+        238
+      ]
+    ],
+    "label_source": [
+      "grabcut"
+    ]
+  },
+  {
+    "index": 118,
+    "photo": "usb_20261206_232333_910.jpg",
+    "split": "test",
+    "boxes": [
+      [
+        425,
+        194,
+        450,
+        240
+      ]
+    ],
+    "label_source": [
+      "grabcut"
+    ]
+  }
+]

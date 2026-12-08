@@ -19,6 +19,6 @@
 
 这是应用配置字典，不是可直接传给 `--params-file` 的 `ros__parameters` 文件。
 当前默认数字后端为 `cnn`，等待屏幕启动，额外心跳门槛关闭；launch 显式参数可覆盖相应默认值。
-IMU 默认配置分别归 [rcs_imu/config](../../rcs_imu/config/README.md) 和 [rcs_location/config](../../rcs_location/config/README.md) 管理。
+IMU 驱动与解算默认配置由 [rcs_imu/config](../../rcs_imu/config/README.md) 管理。
 
 [返回上级目录](../README.md)

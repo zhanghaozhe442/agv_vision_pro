@@ -1,4 +1,5 @@
-# 总入口；单独运行 algorithm 不启动 IMU 驱动。
-imu_enabled: true
-imu_config: ''                     # 空：使用 rcs_imu 默认配置
-algorithm_config: ''               # 空：使用本包默认配置
+rcs_location:
+  ros__parameters:
+    port: /dev/ttyTHS0
+    baudrate: 115200  # 8N1，无流控
+    frame_id: map

@@ -65,8 +65,11 @@ def _resolve_python(configured=''):
     return sys.executable
 
 
-def _check_python_runtime(executable, model_path=''):
-    use_tensorrt = str(model_path).lower().endswith('.engine')
+def _check_python_runtime(executable, model_path='', obstacle_model_path=None):
+    models = [model_path] if obstacle_model_path is None else [model_path, obstacle_model_path]
+    tensorrt_models = [str(path).lower().endswith('.engine') for path in models]
+    use_tensorrt = any(tensorrt_models)
+    use_opencv_onnx = not all(tensorrt_models)
     probe = 'import json,sys,cv2,rclpy,cv_bridge,serial,numpy; '
     if use_tensorrt:
         probe += 'import tensorrt; '
@@ -79,9 +82,9 @@ def _check_python_runtime(executable, model_path=''):
         details = getattr(error, 'stderr', '') or str(error)
         raise RuntimeError('视觉 Python 环境检查失败: ' + executable + '\n' + details) from error
     version = tuple(int(part) for part in runtime['opencv'].split('.')[:2])
-    required = (4, 5) if use_tensorrt else (5, 0)
+    required = (5, 0) if use_opencv_onnx else (4, 5)
     if version < required:
-        minimum = '4.5 (TensorRT .engine)' if use_tensorrt else '5.0 (ONNX DNN)'
+        minimum = '5.0 (ONNX DNN)' if use_opencv_onnx else '4.5 (TensorRT .engine)'
         raise RuntimeError(f"视觉任务需要 OpenCV >= {minimum}，当前 {runtime['opencv']}: {executable}")
     return runtime
 
@@ -101,12 +104,27 @@ def _launch_setup(context):
     qr_camera_index = int(LaunchConfiguration('qr_camera_index').perform(context))
     use_qr_camera = _as_bool(
         LaunchConfiguration('use_qr_camera').perform(context))
+    enable_obstacles = _as_bool(LaunchConfiguration('enable_obstacle_mapping').perform(context))
+    use_qr_camera = use_qr_camera or enable_obstacles
     enable_qr_scan = _as_bool(
         LaunchConfiguration('enable_qr_scan').perform(context))
     task_code = LaunchConfiguration('task_code').perform(context).strip()
     task_code_args = ['-p', f'task_code:={task_code}'] if task_code else []
     model_path = LaunchConfiguration('tested_model_path', default=os.environ.get('AGV_YOLO_MODEL', '')).perform(context)
     model_args = ['-p', f'tested_model_path:={json.dumps(model_path)}'] if model_path else []
+    obstacle_config = LaunchConfiguration('obstacle_config').perform(context).strip()
+    obstacle_config = str(Path(obstacle_config).expanduser().resolve()
+                          if obstacle_config else source_dir / 'config' / 'obstacle_mapping.yaml')
+    obstacle_model = LaunchConfiguration('obstacle_model_path').perform(context).strip()
+    if obstacle_model:
+        obstacle_model = str(Path(obstacle_model).expanduser().resolve())
+    obstacle_area = int(LaunchConfiguration('obstacle_start_area').perform(context))
+    obstacle_params = {'start_area': obstacle_area}
+    if obstacle_model:
+        obstacle_params['model_path'] = obstacle_model
+    obstacle_args = ['--params-file', obstacle_config, '-p', f'start_area:={obstacle_area}']
+    if obstacle_model:
+        obstacle_args.extend(['-p', f'model_path:={json.dumps(obstacle_model)}'])
     cfg = load_runtime_config(source_dir)
     ring_defaults = dict(cfg['ring_vision'])
     ring_defaults.update(cfg['ring_shift'])
@@ -132,7 +150,7 @@ def _launch_setup(context):
     skip_qr_wait = _as_bool(LaunchConfiguration('skip_qr_wait').perform(context))
 
     python_executable = _resolve_python(LaunchConfiguration('python_executable').perform(context))
-    runtime = _check_python_runtime(python_executable, model_path)
+    runtime = _check_python_runtime(python_executable, model_path, obstacle_model if enable_obstacles else None)
     python_bin = Path(python_executable).parent
     runtime_env = {'PATH': str(python_bin) + os.pathsep + os.environ.get('PATH', '')}
     if (python_bin.parent / 'conda-meta').is_dir():
@@ -173,6 +191,7 @@ def _launch_setup(context):
                     '-p', f'main_camera_index:={camera_index}',
                     '-p', f'qr_camera_index:={qr_camera_index}',
                     '-p', f'use_qr_camera:={str(use_qr_camera).lower()}',
+                    '-p', f'keep_qr_camera_open:={str(enable_obstacles).lower()}',
                     '-p', 'frame_width:=640',
                     '-p', 'frame_height:=480',
                 ],
@@ -185,6 +204,11 @@ def _launch_setup(context):
                 ],
                 **common,
             )] if use_qr_camera and enable_qr_scan else []),
+            *([ExecuteProcess(
+                cmd=[python_executable, '-u', str(package_dir / 'obstacle_map_node.py'),
+                     '--ros-args', *obstacle_args],
+                **common,
+            )] if enable_obstacles else []),
             ExecuteProcess(
                 cmd=[
                     python_executable, '-u',
@@ -229,6 +253,7 @@ def _launch_setup(context):
                     'main_camera_index': camera_index,
                     'qr_camera_index': qr_camera_index,
                     'use_qr_camera': use_qr_camera,
+                    'keep_qr_camera_open': enable_obstacles,
                     'frame_width': 640,
                     'frame_height': 480,
                 }],
@@ -242,6 +267,15 @@ def _launch_setup(context):
                 name='qr_scan_node',
                 output='screen',
             )] if use_qr_camera and enable_qr_scan else []),
+            *([Node(
+                package='agv_vision',
+                executable='obstacle_map_node',
+                prefix=[python_executable],
+                additional_env=runtime_env,
+                name='obstacle_map_node',
+                parameters=[obstacle_config, obstacle_params],
+                output='screen',
+            )] if enable_obstacles else []),
             Node(
                 package='agv_vision',
                 prefix=[python_executable],
@@ -305,6 +339,14 @@ def generate_launch_description():
         DeclareLaunchArgument(
             'enable_qr_scan', default_value='true',
             description='是否在二维码区启用实时扫码（false 时沿用固定 task_code）'),
+        DeclareLaunchArgument('enable_obstacle_mapping', default_value='false',
+                             description='开启扫码相机障碍检测，并在扫码后保留相机'),
+        DeclareLaunchArgument('obstacle_config', default_value='',
+                             description='障碍相机标定、场地坐标与检测参数；默认 config/obstacle_mapping.yaml'),
+        DeclareLaunchArgument('obstacle_model_path', default_value='',
+                             description='单类圆柱模型 .onnx 或 .engine；默认包内 ONNX'),
+        DeclareLaunchArgument('obstacle_start_area', default_value='1',
+                             description='障碍地图定位参考的启停区编号，1 或 2'),
         DeclareLaunchArgument(
             'task_code', default_value='',
             description='备用/固定任务码；留空使用 config/agv_runtime.yaml 中的默认值'),

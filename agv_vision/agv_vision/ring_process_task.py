@@ -1,7 +1,6 @@
-"""独立粗加工模块：数字缓存放置，抓回时检查裸露数字并用YOLO定位物料。"""
+"""独立粗加工模块：数字缓存放置，按任务颜色定位并抓回物料。"""
 from pathlib import Path
 import sys
-import math
 import time
 
 import cv2
@@ -39,15 +38,10 @@ class RingProcessTask(legacy.RingPlaceGrabTest):
         self.identity_worker=None
         self._last_result={}
         self._last_slots={}
-        self._grab_frame=None
-        self._last_grab_detection=None
         self._serial_link_up=None
-        self.skipped_grab_rings=[]
-        self._empty_grab_evidence=None
 
     def _detect_slots(self,result,frame=None):
-        context=('grab',self.grab_idx) if self.phase==legacy.PHASE_GRAB else ()
-        tracked=self.identity.process(frame,result,context=context)
+        tracked=self.identity.process(frame,result)
         self._slot_labels=list(self.identity.labels)
         self._slot_tracking_status=self.identity.status
         self._slot_px={item['slot_id']:(int(round(item['cx'])),int(round(item['cy']))) for item in tracked}
@@ -59,107 +53,6 @@ class RingProcessTask(legacy.RingPlaceGrabTest):
                 slots[item['slot_id']]=(xyz[0],xyz[1])
         return slots
 
-    def _yolo_grab_target(self,frame):
-        self._last_grab_detection=None
-        if frame is None:
-            return None
-        self._materials=self.material_detector.detect_all(frame)
-        target_color=self.ring_colors[self.target_ring]
-        candidates=[item for item in self._materials if item.get('color_id')==target_color
-                    and math.isfinite(float(item.get('conf',0.)))
-                    and float(item.get('conf',0.))>=self.args.conf]
-        if len(candidates)!=1:
-            self._reason=f'YOLO color={target_color}: candidates={len(candidates)}; waiting unique material'
-            return None
-        item=candidates[0]
-        box=item.get('box')
-        if (box is None or len(box)!=4 or not np.isfinite(box).all() or
-                not (0<box[0]<box[2]<frame.shape[1]-1 and 0<box[1]<box[3]<frame.shape[0]-1)):
-            self._reason='YOLO target box clipped/invalid; waiting current material'
-            return None
-        xyz=self.material_detector.box_width_to_mm(box,self.converter)
-        if (xyz is None or len(xyz)!=3 or not np.isfinite(xyz).all() or xyz[2]<=0
-                or any(not -32768<=value<=32767 for value in xyz[:2])):
-            self._reason='YOLO target coordinates invalid'
-            return None
-        self._last_grab_detection=dict(item)
-        return xyz
-
-    def _check_exposed_grab_digit(self):
-        """只累计当前目标的新数字读数，不累计缓存标签或重复后台样本。"""
-        now=time.monotonic()
-        evidence=self._empty_grab_evidence
-        if evidence is not None and now-evidence[3]>self.identity.worker.max_age:
-            evidence=None
-        records=self.identity.fresh_readings
-        if records:
-            matches=[item for item in records if item.get('ring_id')==self.target_ring]
-            item=matches[0] if len(matches)==1 else None
-            if (item is None or item.get('id_conflict')
-                    or not math.isfinite(float(item.get('id_confidence',0.)))
-                    or float(item.get('id_confidence',0.))<self.identity.tracker.min_confidence
-                    or item.get('id_source')=='placed material color'):
-                evidence=None
-            else:
-                key=(self.grab_idx,item['_track_token'],item['_track_revision'])
-                sample=item['_identity_sample']
-                if evidence is None or evidence[0]!=key:
-                    evidence=(key,sample,1,now)
-                elif sample>evidence[1]:
-                    evidence=(key,sample,evidence[2]+1,now)
-        self._empty_grab_evidence=evidence
-        return 0 if evidence is None else evidence[2]
-
-    def _skip_empty_grab(self):
-        ring=self.target_ring
-        self.skipped_grab_rings.append(ring)
-        self._placed_rings.discard(ring)
-        self.grab_count+=1  # 已处理的目标数，包含空环跳过。
-        self.grab_idx+=1
-        self.stm32.is_crane_done=False
-        self._reset_ring_state()
-        self._last_grab_detection=None
-        self._empty_grab_evidence=None
-        message=f'抓回跳过环{ring}：数字{ring}裸露，判定无物料'
-        if self.grab_idx>=len(self.grab_order):
-            self.phase=legacy.PHASE_DONE
-            message+='；全部目标处理完成'
-        else:
-            self.target_ring=self.grab_order[self.grab_idx]
-            message+=f'；切换环{self.target_ring}'
-        self._reason=message
-        print(message,flush=True)
-        self._ros_log(message)
-
-    def step_grab(self,result=None,slot_mm=None):
-        # 不使用slot_mm，也不以缓存环心替代物料位置。
-        if self._consume_step_done('抓取'):
-            return
-        self.last_mm=None
-        if not self._waiting_done and self._grab_frame is not None:
-            self._last_result=self.detector.process_frame(self._grab_frame)
-            self._last_slots=self._detect_slots(self._last_result,self._grab_frame)
-            votes=self._check_exposed_grab_digit()
-            if votes:
-                if self.target_ring not in self._last_slots:
-                    return
-                self._reason=(f'ring{self.target_ring} digit exposed: '
-                              f'{votes}/{self.identity.tracker.confirm_readings}')
-                if votes>=self.identity.tracker.confirm_readings:
-                    self._skip_empty_grab()
-                return
-        xyz=self._yolo_grab_target(self._grab_frame)
-        if xyz is not None:
-            color=self.ring_colors[self.target_ring]
-            slot=self.grab_colors.index(color)+1
-            self.last_mm=xyz[:2]
-            sent=self._send_rawdata_grab(color,xyz[0],xyz[1],xyz[2],target_index=slot)
-            self._reason=f'YOLO color={color} slot={slot} XY=({xyz[0]:.1f},{xyz[1]:.1f})mm'
-            if sent and not self._waiting_done:
-                self._waiting_done=True
-                self._send_t0=time.time()
-        self._check_timeout('抓取')
-
     def _send_circle_centre(self,ox,oy,ring_id,yaw_angle,detail=''):
         # v1: 0x31第三字段是本次车上取料槽号，地面环号仅用于视觉选目标。
         return super()._send_circle_centre(ox,oy,self.place_idx+1,yaw_angle,
@@ -167,19 +60,13 @@ class RingProcessTask(legacy.RingPlaceGrabTest):
 
     def step_frame(self,frame):
         self._last_result,self._last_slots={},{}
-        tag='放置' if self.phase==legacy.PHASE_PLACE else '抓取'
-        if self.phase in (legacy.PHASE_PLACE,legacy.PHASE_GRAB) and self._consume_step_done(tag):
-            return self.place_count==len(self.place_order) and self.grab_count==len(self.grab_order)
         if self.phase==legacy.PHASE_PLACE:
-            self._last_result=self.detector.process_frame(frame)
-            self._last_slots=self._detect_slots(self._last_result,frame)
-            self.step_place(self._last_result,self._last_slots)
+            if not self._consume_step_done('放置'):
+                self._last_result=self.detector.process_frame(frame)
+                self._last_slots=self._detect_slots(self._last_result,frame)
+                self.step_place(self._last_result,self._last_slots)
         elif self.phase==legacy.PHASE_GRAB:
-            self._grab_frame=frame
-            try:
-                self.step_grab()
-            finally:
-                self._grab_frame=None
+            self.step_grab(frame)
         done=self.place_count==len(self.place_order) and self.grab_count==len(self.grab_order)
         if self.phase==legacy.PHASE_DONE and not done:
             raise RuntimeError('粗加工动作超时，未完成全部放置和抓回')
@@ -198,21 +85,12 @@ class RingProcessTask(legacy.RingPlaceGrabTest):
             for roi in self.identity.rois:
                 left,top,right,bottom=roi['box']
                 cv2.rectangle(display,(left,top),(right-1,bottom-1),(0,170,255),1)
-        if self.phase==legacy.PHASE_GRAB:
-            self.material_detector.draw_overlay(display,self._materials,
-                        target_color_id=self.ring_colors.get(self.target_ring))
         return display
 
     def restart(self):
         super().restart()
         self.identity.reset()
         self._last_result,self._last_slots={},{}
-        self._grab_frame=None; self._materials=[]; self._last_grab_detection=None
-        self.skipped_grab_rings=[]; self._empty_grab_evidence=None
-
-    def _reset_ring_state(self):
-        super()._reset_ring_state()
-        self._empty_grab_evidence=None
 
     def _auto_reconnect_serial(self):
         """独立串口模式: 打印断开/重连提示并自动重连；不占用端口时跳过。"""
@@ -398,7 +276,7 @@ def main(argv=None):
             if done: break
             time.sleep(max(0.,1/30-(time.monotonic()-started)))
         report=dict(frames=count,phase=flow.phase,target_ring=flow.target_ring,
-                    skipped_grab_rings=flow.skipped_grab_rings,
+                    skipped_grab_rings=[],
                     visible_count=flow.identity.visible_count,stable_count=flow.identity.stable_count,
                     labels=flow.identity.labels,reason=flow._reason,preview=not bool(cli.serial_port),
                     serial_port=cli.serial_port or None,

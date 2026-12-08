@@ -4,20 +4,14 @@
 
 物块识别: YOLO (best.onnx, agv_vision/yolo_detector.py)
 
-YOLO 只处理固定 ROI 区域，不做圆检测。
+YOLO 只处理固定 ROI 区域，微调目标由检测到的物块中心计算。
 
 闭环流程 (--seq "1 2 3+321"):
-  按任务顺序逐个抓取, 只发送当前目标物(同色中取最下方), 不发送其它物块:
-  1) TUNE    : 当前目标色一出现就逐帧发送 RAWDATA(0x33); 目标 (x,y) 连续
-               dz_frames 帧落在死区 (--target-xy ± --deadzone) 内 -> 进 SETTLE
-  2) SETTLE  : 继续发坐标; 0x42已停用 -> 进入 CRANE_WAIT
-  3) CRANE_WAIT : 继续每帧发 RAWDATA, 等 crane_done(0x43) 抓取完成
-       当前目标成功发送0x33后，TUNE/SETTLE/CRANE_WAIT收到0x43推进一个目标；
-       回调和轮询共用消费入口，完成数不超过目标数。
-       一次抓取连发的多帧0x43在3s内只推进一次
-  4) 第 i 个抓完后:
-       - 未抓完: 切换到下一个目标色并回到 TUNE
-       - 已抓完: 进 DONE 结束
+  1) TUNE: 看到一块用该物块中心，两块用中点，三块用外接圆圆心。
+     用 RAWDATA 槽号 0 发送微调目标。三块同框且圆心连续三帧稳定在 MAXSIZE 内后进入 CRANE_WAIT。
+  2) CRANE_WAIT: 按任务顺序发送当前颜色物块的 RAWDATA(0x33)，同色取最下方。
+     当前颜色的坐标发送成功后才接受 crane_done(0x43)，每次完成只推进一件。
+  3) 抓完目标序列后进入 DONE，默认顺序抓完三件。
 
   --seq 格式: "颜色序列+车上槽位序列", 例:
     "1 2 3+321"  先抓1->环3, 再抓2->环2, 最后抓3->环1
@@ -40,13 +34,11 @@ YOLO 只处理固定 ROI 区域，不做圆检测。
   --iou 0.45         YOLO NMS IoU 阈值
   --min-area N       物块检测框等效面积过滤 (默认: 320=200, 640=800)
   --task "123+321"   任务码, 决定 颜色->车上槽位 映射 (默认 123+321)
-  --target-xy "-2 -50"  预设抓取点 (mm, 相机主点为原点)
-  --deadzone 10      死区容差 (mm)
-  --dz-frames 5      目标需连续停留在死区内的帧数才触发 SETTLE
+  --stable-frames 3  三块同框时，圆心需要连续稳定的帧数
   --smooth-alpha 0.4 RAWDATA坐标一阶EMA平滑系数 (1.0=关闭滤波)
   --ros / --no-ros   启用/禁用ROS2串口收发记录话题
 
-画面标注 (TUNE 阶段, 滤波开启时):
+画面标注 (抓取阶段, 滤波开启时):
   洋红十字 = 滤波后坐标 (= 实际发送值)   黄点 = 检测框原始坐标
   黄箭头   = 两者偏差, 越长说明滤波滞后越大
 
@@ -58,6 +50,7 @@ YOLO 只处理固定 ROI 区域，不做圆检测。
 """
 
 import argparse
+import math
 import os
 import sys
 import time
@@ -73,6 +66,7 @@ PROJECT_DIR = str(package_share())
 from agv_vision.material_detector import COLOR_NAMES, create_material_detector, get_material_detector_mode
 from agv_vision.yolo_detector import YoloDetector
 from agv_vision.coord_converter import CoordConverter
+from agv_vision.runtime_config import get_section
 from agv_vision.serial_protocol import STM32Protocol
 from agv_vision.task_code import parse_task_code, turntable_task_slots
 
@@ -123,8 +117,7 @@ ROI_TOP_RATIO = 1 / 5      # YOLO ROI：切掉画面上方1/5
 SERIAL_RESCAN_INTERVAL = 2.0  # 串口未连接时自动重连的扫描间隔 (秒)
 
 # 阶段名
-PHASE_TUNE = 'tune'             # 微调: 持续发 RAWDATA, 动也一直发
-PHASE_SETTLE = 'settle'         # 到位后等下车/进入抓取等待
+PHASE_TUNE = 'tune'             # 整体微调
 PHASE_CRANE = 'crane_wait'      # 0x42已停用, 等 crane_done
 PHASE_GRAB = 'grab'             # (手动模式) 等 crane_done 确认抓取完成
 PHASE_DONE = 'round_done'       # 一轮完成
@@ -132,7 +125,6 @@ PHASE_DONE = 'round_done'       # 一轮完成
 # 状态机阶段 -> 画面上状态文字颜色 (BGR)
 PHASE_COLORS = {
     PHASE_TUNE: (0, 255, 0),
-    PHASE_SETTLE: (255, 255, 0),
     PHASE_CRANE: (255, 0, 255),
     PHASE_GRAB: (0, 165, 255),
     PHASE_DONE: (0, 255, 0),
@@ -172,17 +164,14 @@ def parse_args(argv):
                    help='四组比赛任务码；两组只用于独立调试的颜色+车槽映射')
     p.add_argument('--batch', type=int, choices=(1, 2), default=1,
                    help='四组任务码选择批次；车槽按该批颜色顺序编号1/2/3')
-    p.add_argument('--target-xy', type=float, nargs=2, default=[12, -50.0],
-                   metavar=('X', 'Y'),
-                   help='预设抓取点 mm (默认 -2 -50, 相机主点为原点)')
-    p.add_argument('--deadzone', type=float, default=3,
-                   help='死区容差 mm (默认10)')
-    p.add_argument('--dz-frames', type=int, default=5,
-                   help='目标连续停留在死区内多少帧才触发抓取 (默认5)')
+    p.add_argument('--stable-frames', '--dz-frames', type=int, default=3,
+                   help='三块同框时，圆心需要连续稳定的帧数 (默认3)')
+    p.add_argument('--target-xy', type=float, nargs=2, help=argparse.SUPPRESS)
+    p.add_argument('--deadzone', type=float, help=argparse.SUPPRESS)
     p.add_argument('--smooth-alpha', type=float, default=0.4,
                    help='RAWDATA坐标一阶EMA平滑系数 (0~1, 越小越平滑; '
                         '1.0=关闭滤波, 默认0.4)')
-    # 兼容旧启动命令，发送始终由当前目标色的检测结果决定。
+    # 兼容旧启动命令。
     p.add_argument('--force-settle', type=float, help=argparse.SUPPRESS)
     p.add_argument('--ros', action='store_true',
                    help='发布串口收发记录到ROS2话题 (检测到ROS环境会自动开启)')
@@ -394,12 +383,7 @@ class RosSerialTxPublisher:
 
 
 class MergeTurntableLoop:
-    """微调(RAWDATA流) + 抓取(0x42停用, 等下位机抓取) 闭环循环状态机
-
-    第 1 个物块: TUNE -> 死区 -> SETTLE -> CRANE
-    其后每个:    (抓完) -> TUNE -> 死区 -> SETTLE -> ... -> CRANE
-    抓满 --count 个后进 DONE 结束。
-    """
+    """先整体微调，再按任务颜色顺序逐件抓取并确认 0x43。"""
 
     def __init__(self, args, ros_pub=None, *, protocol=None, frame_size=None,
                  detector=None):
@@ -419,10 +403,11 @@ class MergeTurntableLoop:
         self.done_count = 0                  # 已抓取个数 (=当前顺序下标)
         self.color_to_ring = args.task_map or COLOR_TO_RING
 
-        # 预设抓取点 / 死区
-        self.target_xy = tuple(args.target_xy)   # (-2, -50) mm
-        self.deadzone = args.deadzone
-        self.dz_frames_required = max(1, args.dz_frames)
+        self.stable_frames_required = max(1, args.stable_frames)
+        self.max_size_mm = get_section('turntable_vision')['MAXSIZE']
+        if (type(self.max_size_mm) not in (int, float)
+                or not math.isfinite(self.max_size_mm) or self.max_size_mm < 0):
+            raise ValueError('turntable_vision.MAXSIZE 必须是非负有限数值 (mm)')
 
         # 摄像头 + 分辨率
         # 集成模式接收 ROS 图像和共享协议；独立测试仍自行打开相机。
@@ -539,8 +524,8 @@ class MergeTurntableLoop:
                         print(f'❌ 无法打开串口: {", ".join(devs)}')
                     print('⚠️  未连接串口 (自动模式可用 c 键模拟 crane_done 调试)')
 
-        # 状态
-        self.phase = PHASE_TUNE
+        self.station_observations = getattr(self.stm32, 'station_observations', False) is True
+        self.phase = PHASE_CRANE if self.station_observations else PHASE_TUNE
         self.last_mm = None
         self.last_dist = 0.0
         self.send_count = 0
@@ -551,7 +536,9 @@ class MergeTurntableLoop:
         self._cur_target_color = (self.order[0] if self.seq_mode
                                   else self.target_color)
         self._last_serial_scan = 0.0
-        self._dz_count = 0              # 目标连续处于死区内的帧数
+        self._stable_centers = []
+        self._materials = []
+        self._raw_xyz = None
         self._last_select_ring = None   # 最近一次发的车上槽位 (显示用)
         self._xyz_smooth = None         # EMA 平滑后的 (x,y,z)mm
         self._smooth_color = None       # _xyz_smooth 对应的颜色 (换目标需清零)
@@ -571,9 +558,9 @@ class MergeTurntableLoop:
                 return False
             if self.stm32.is_crane_done:
                 self._on_crane_done_rx()
+            self._materials = []
             steps = {PHASE_TUNE: self.step_tune,
-                     PHASE_SETTLE: self.step_settle, PHASE_CRANE: self.step_crane,
-                     PHASE_GRAB: self.step_grab}
+                     PHASE_CRANE: self.step_crane, PHASE_GRAB: self.step_crane}
             if self.phase in steps:
                 steps[self.phase](frame)
             return self.phase == PHASE_DONE and self.done_count == self.total_count
@@ -592,7 +579,7 @@ class MergeTurntableLoop:
         with self._state_lock:
             self.stm32.is_crane_done = False
             if (self._closed or self.done_count >= self.total_count
-                    or self.phase not in (PHASE_TUNE, PHASE_SETTLE, PHASE_CRANE, PHASE_GRAB)
+                    or self.phase not in (PHASE_CRANE, PHASE_GRAB)
                     or not self._awaiting_grab_feedback):
                 return False
             now = time.time()
@@ -651,7 +638,8 @@ class MergeTurntableLoop:
             ok = bool(self.stm32.rawdata_send(x_i, y_i, target_index))
             if ok:
                 self.send_count += 1
-                self._awaiting_grab_feedback = True
+                if self.phase in (PHASE_CRANE, PHASE_GRAB) and target_index != 0:
+                    self._awaiting_grab_feedback = True
         self._pub_tx('RAWDATA', f'x={x_i} y={y_i} target_index={target_index} (0x33)', ok)
         return ok
 
@@ -694,7 +682,6 @@ class MergeTurntableLoop:
         return int(round(pt[0, 0, 0])), int(round(pt[0, 0, 1]))
 
     # 0x42 SELECT_RING 已停用；抓取由下位机根据 RAWDATA 坐标流自行处理。
-    # 恢复时取消下面两个方法的注释，并恢复 step_settle / _force_advance 中的发送调用。
     # def _send_select_ring(self, ring_pos):
     #     """发送 SELECT_RING(0x42) 选环指令"""
     #     ok = False
@@ -718,13 +705,10 @@ class MergeTurntableLoop:
         """检测框 -> (x,y,z)mm, 无有效框返回 None"""
         if mat is None or mat.get('box') is None:
             return None
-        return self.detector.box_width_to_mm(mat['box'], self.converter)
-
-    def _in_deadzone(self, x, y):
-        """目标 (x,y)mm 是否在预设抓取点死区内"""
-        tx, ty = self.target_xy
-        return (abs(x - tx) <= self.deadzone
-                and abs(y - ty) <= self.deadzone)
+        xyz = self.detector.box_width_to_mm(mat['box'], self.converter)
+        if xyz is None or not all(math.isfinite(value) for value in xyz) or xyz[2] <= 0:
+            return None
+        return xyz
 
     def _pick_bottom_from(self, mats):
         """从检测结果列表中取位置最靠下(v 最大)者
@@ -745,11 +729,54 @@ class MergeTurntableLoop:
                 best_v = v
         return best, best_xyz
 
+    @staticmethod
+    def _alignment_center(points):
+        if not points:
+            return None
+        x, y, z = points[0]
+        if len(points) == 1:
+            return points[0]
+        ax, ay, az = points[1]
+        if len(points) == 2:
+            return (x + ax) / 2, (y + ay) / 2, (z + az) / 2
+
+        bx, by, bz = points[2]
+        ax, ay = ax - x, ay - y
+        bx, by = bx - x, by - y
+        a_sq, b_sq = ax * ax + ay * ay, bx * bx + by * by
+        cross = ax * by - ay * bx
+        # 近共线的三点会产生远离物块、对噪声极敏感的外接圆圆心。
+        if abs(cross) <= 0.01 * max(a_sq, b_sq, (ax - bx) ** 2 + (ay - by) ** 2):
+            return None
+        return (x + (a_sq * by - b_sq * ay) / (2 * cross),
+                y + (ax * b_sq - bx * a_sq) / (2 * cross),
+                (z + az + bz) / 3)
+
     def _stream_target(self, frame):
         """持续发送当前目标物坐标；目标不可见时返回 None。"""
         color = self._cur_target_color
-        mats = [m for m in self.detector.detect_all(frame) if m['color_id'] == color]
-        _, best_xyz = self._pick_bottom_from(mats)
+        self._materials = self.detector.detect_all(frame)
+        mats = [m for m in self._materials if m['color_id'] == color]
+        best, best_xyz = self._pick_bottom_from(mats)
+        self._raw_xyz = best_xyz
+        if self.station_observations:
+            job = self.done_count + 1
+            box = (best or (mats[0] if mats else {})).get('box')
+            xy = best_xyz[:2] if best_xyz is not None else None
+            sent = self.stm32.observe(1, job, 1, color, xy=xy, box=box, matches=len(mats))
+            if sent and best_xyz is not None:
+                self.send_count += 1
+                self._awaiting_grab_feedback = True
+            points = self._turntable_points()
+            if len(points) == 3:
+                center = self._alignment_center(points)
+                if center is not None:
+                    self.stm32.observe(1, job, 6, 0, xy=center[:2])
+            self.last_mm = best_xyz
+            if best_xyz is not None:
+                self.last_dist = math.hypot(*best_xyz[:2])
+            return best_xyz
+
         if best_xyz is None:
             self._reset_smooth()
             return None
@@ -763,87 +790,81 @@ class MergeTurntableLoop:
 
     # ---------------- 各阶段 ----------------
 
+    def _turntable_points(self):
+        by_color = {}
+        for mat in self._materials:
+            color = mat['color_id']
+            if not self.seq_mode or color in self.order:
+                by_color.setdefault(color, []).append(mat)
+
+        points = {}
+        for color, materials in by_color.items():
+            _, xyz = self._pick_bottom_from(materials)
+            if xyz is not None:
+                points[color] = xyz
+            if len(points) == 3:
+                break
+        return [points[color] for color in sorted(points)]
+
     def step_tune(self, frame):
-        """逐帧发送目标坐标，连续命中死区后进入 SETTLE。"""
-        streamed = self._stream_target(frame)
-        if streamed is None:
-            if self._dz_count:
-                print(f'↺ 目标丢失/离开死区, 重新计数 '
-                      f'(last={self.last_mm})')
-            self._dz_count = 0
-            tx, ty = self.target_xy
-            color = self._cur_target_color
-            self._stream_reason = (
-                f'tuning... goal=({tx:.0f},{ty:.0f})mm '
-                f'(waiting {COLOR_NAMES[color]}({color}) visible) '
-                f'[{self.done_count + 1}/{self.total_count}]'
-            )
+        """独立调试入口的旧协议微调。"""
+        self._materials = self.detector.detect_all(frame)
+        points = self._turntable_points()
+        self._raw_xyz = self._alignment_center(points)
+        self.last_mm = self._raw_xyz
+        if self._raw_xyz is None:
+            self._stable_centers.clear()
+            self._stream_reason = ('tuning: unstable circumcenter' if points else
+                                   'tuning: waiting for visible materials')
             return
 
-        x, y, z = streamed
+        x, y, z = self._raw_xyz
+        self._send_rawdata(x, y, z, target_index=0)
+        self.last_dist = math.hypot(x, y)
+        self._stream_reason = f'tuning: {len(points)} visible, target=({x:.0f},{y:.0f})mm'
+        if len(points) < 3:
+            self._stable_centers.clear()
+            return
 
-        # 闭环: 目标连续停在死区内 -> 认为微调到位, 进 SETTLE
-        if self._in_deadzone(x, y):
-            self._dz_count += 1
-            self._stream_reason = (
-                f'in deadzone ({x:.0f},{y:.0f})mm '
-                f'{self._dz_count}/{self.dz_frames_required}'
-            )
-            if self._dz_count >= self.dz_frames_required:
-                print(f'🎯 目标 ({x:.0f},{y:.0f})mm 连续 '
-                      f'{self._dz_count} 帧在死区内, 进入 SETTLE '
-                      f'(目标 {self.done_count + 1}/{self.total_count})')
-                self._enter_settle()
-        else:
-            if self._dz_count:
-                print(f'↺ 目标离开死区, 重新计数 '
-                      f'(last={self.last_mm})')
-            self._dz_count = 0
-            tx, ty = self.target_xy
-            self._stream_reason = (
-                f'tuning... target=({x:.0f},{y:.0f})mm '
-                f'goal=({tx:.0f},{ty:.0f})mm '
-                f'[{self.done_count + 1}/{self.total_count}]'
-            )
+        # 保留与新圆心相距不超过 MAXSIZE 的最长连续帧，避免小步漂移被判成稳定。
+        for index in range(len(self._stable_centers) - 1, -1, -1):
+            px, py = self._stable_centers[index]
+            if math.hypot(x - px, y - py) > self.max_size_mm:
+                del self._stable_centers[:index + 1]
+                break
+        self._stable_centers.append((x, y))
+        stable_frames = len(self._stable_centers)
+        self._stream_reason += f' stable {stable_frames}/{self.stable_frames_required}'
+        if stable_frames >= self.stable_frames_required:
+            print(f'🎯 转盘圆心连续 {stable_frames} 帧稳定，开始按色抓取')
+            self._start_color_grab()
 
-    def _enter_settle(self):
-        """微调到位 -> 抓取阶段: 0x42停用, 直接等 crane_done"""
-        print('🎯 微调到位, 0x42停用, 等待下位机抓取')
-        self._dz_count = 0
-        self.phase = PHASE_SETTLE
-        self._stream_reason = 'at target, waiting crane_done (0x42 disabled)'
-
-    def step_settle(self, frame):
-        """SETTLE: 微调完成车已停; 继续发坐标, 0x42已停用"""
-        self._stream_target(frame)
-        color = self._cur_target_color
-        print(f'✅ 继续发坐标等待下位机抓取 '
-              f'({COLOR_NAMES.get(color, "?")}({color}))')
-
+    def _start_color_grab(self):
+        self._awaiting_grab_feedback = False
+        self.stm32.is_crane_done = False
+        self._stable_centers.clear()
+        self._reset_smooth()
+        self._raw_xyz = None
         self.phase = PHASE_CRANE
-        self._stream_reason = '0x42 disabled, streaming RAWDATA, waiting crane_done...'
+        color = self._cur_target_color
+        self._stream_reason = (f'waiting for {COLOR_NAMES[color]}({color}) '
+                               f'[{self.done_count + 1}/{self.total_count}]')
 
     def step_crane(self, frame):
-        """CRANE_WAIT: 继续发坐标，等待抓取完成反馈。"""
+        """持续发送当前颜色的新坐标，直到收到抓取完成反馈。"""
         self._stream_target(frame)
-        self._stream_reason = (
-            'crane_wait: streaming RAWDATA, waiting crane_done...')
-
-    def step_grab(self, frame):
-        """手动抓取期间继续发送目标坐标。"""
-        self._stream_target(frame)
-        self._stream_reason = 'grab: streaming RAWDATA, waiting crane_done...'
+        color = self._cur_target_color
+        label = f'{COLOR_NAMES[color]}({color}) [{self.done_count + 1}/{self.total_count}]'
+        detail = ('waiting crane_done (0x43)' if self._awaiting_grab_feedback
+                  else 'waiting for visible target and successful send')
+        self._stream_reason = f'{label}: {detail}'
 
     def _on_crane_done(self, frame):
-        """收到 crane_done: 抓取完成
-
-        闭环抓满进入 DONE，否则切换目标后继续 TUNE。
-        手动抓取结束后恢复 TUNE。
-        """
+        """确认当前颜色，切换下一色或结束整轮。"""
         with self._state_lock:
             self.stm32.is_crane_done = False
             if (self._closed or self.done_count >= self.total_count
-                    or self.phase not in (PHASE_TUNE, PHASE_SETTLE, PHASE_CRANE, PHASE_GRAB)):
+                    or self.phase not in (PHASE_CRANE, PHASE_GRAB)):
                 return False
             self._awaiting_grab_feedback = False
             self.grab_count += 1
@@ -852,14 +873,13 @@ class MergeTurntableLoop:
             print(f'🤏 抓取完成 #{self.grab_count}: '
                   f'{COLOR_NAMES.get(grabbed, "?")}({grabbed})')
 
-            self._dz_count = 0
             self._reset_smooth()
+            self._raw_xyz = None
 
             if self.phase == PHASE_GRAB:
                 if not self.seq_mode:
                     self._cur_target_color = self.target_color
-                self.phase = PHASE_TUNE
-                self._stream_reason = 'crane_done -> tuning'
+                self._start_color_grab()
                 return
 
             self.done_count += 1
@@ -877,17 +897,14 @@ class MergeTurntableLoop:
                 self._cur_target_color = self.target_color
             color = self._cur_target_color
             nxt = f'{COLOR_NAMES[color]}({color})'
-            self.phase = PHASE_TUNE
-            self._stream_reason = (
-                f'crane_done -> wait next ({nxt}) '
-                f'[{self.done_count + 1}/{self.total_count}]')
+            self._start_color_grab()
             print(f'➡️  第 {self.done_count + 1}/{self.total_count} 个: '
                   f'开始跟踪目标 {nxt}')
 
     def _do_grab(self, connected):
         """手动模式: 发 crane_execute(1) 抓取指令并进入 GRAB 状态"""
         with self._state_lock:
-            if self.phase != PHASE_TUNE:
+            if self.phase != PHASE_CRANE:
                 print('⏳ 当前阶段无法手动抓取')
                 return
             if connected and not self._awaiting_grab_feedback:
@@ -907,7 +924,7 @@ class MergeTurntableLoop:
 
     # ---------------- 绘制 ----------------
 
-    def _draw_smooth_overlay(self, display, mats):
+    def _draw_smooth_overlay(self, display):
         """绘制 RAWDATA 坐标可视化
 
         有平滑值时:
@@ -918,17 +935,17 @@ class MergeTurntableLoop:
         SMOOTH_BGR = (255, 0, 255)      # 洋红: 滤波后 (发送值)
         RAW_BGR = (0, 255, 255)         # 黄: 原始 (检测值)
 
-        if self._xyz_smooth is None:
+        xyz_smooth = self._xyz_smooth
+        if xyz_smooth is None:
             return
 
-        sx, sy, sz = self._xyz_smooth
+        sx, sy, sz = xyz_smooth
         s_pt = self._mm_to_pixel(sx, sy, sz)
         if s_pt is None:
             return
 
         # 原始值 = 本帧同色检测框中心换算的 (x,y,z)
-        _, raw_xyz = self._pick_bottom_from(
-            m for m in mats if m['color_id'] == self._smooth_color)
+        raw_xyz = self._raw_xyz
 
         # 原始点 + 偏差箭头
         if raw_xyz is not None:
@@ -970,16 +987,20 @@ class MergeTurntableLoop:
     def draw(self, frame):
         display = frame.copy()
 
-        mats = self.detector.detect_all(frame)
-
         rx, ry, rw, rh = self.detect_roi
         cv2.rectangle(display, (rx, ry), (rx + rw - 1, ry + rh - 1),
                       (0, 180, 0), 1)
 
-        if mats:
-            self.detector.draw_overlay(display, mats, self._cur_target_color)
+        if self._materials:
+            color = None if self.phase == PHASE_TUNE else self._cur_target_color
+            self.detector.draw_overlay(display, self._materials, color)
 
-        self._draw_smooth_overlay(display, mats)
+        raw_xyz = self._raw_xyz
+        if self.phase == PHASE_TUNE and raw_xyz is not None:
+            point = self._mm_to_pixel(*raw_xyz)
+            if point is not None:
+                cv2.drawMarker(display, point, (255, 0, 255), cv2.MARKER_CROSS, 16, 2)
+        self._draw_smooth_overlay(display)
 
         text = (f'STATE: {self.phase}  '
                 f'[{self.done_count}/{self.total_count}]')
@@ -996,34 +1017,26 @@ class MergeTurntableLoop:
         with self._state_lock:
             self._awaiting_grab_feedback = False
             self.stm32.is_crane_done = False
-            self.phase = PHASE_TUNE
-            self._dz_count = 0
+            self.phase = PHASE_CRANE if self.station_observations else PHASE_TUNE
+            self._stable_centers.clear()
+            self._materials = []
+            self._raw_xyz = None
+            self.last_mm = None
+            self.last_dist = 0.0
             self.done_count = 0
             self._cur_target_color = (self.order[0] if self.seq_mode
                                       else self.target_color)
             self._reset_smooth()
             self._stream_reason = 'waiting target visible...'
-            print('↺ 已重置, 重新跟踪首个目标, '
-                  f'计数归零 [0/{self.total_count}]')
+            print(f'↺ 已重置，计数归零 [0/{self.total_count}]')
 
     def _force_advance(self):
-        """手动强制推状态 (f 键, 调试用): 跳过当前阶段的等待条件, 直接进下一阶段
-
-        TUNE  -> SETTLE (不等进死区)
-        SETTLE-> CRANE  (0x42停用, 直接等 crane_done)
-        CRANE -> TUNE/DONE (不等 crane_done, 视为抓取完成并计数)
-        GRAB  -> TUNE   (不等 crane_done, 视为抓取完成)
-        """
+        """调试时跳过整体微调或模拟本件抓取完成。"""
         with self._state_lock:
             ph = self.phase
             if ph == PHASE_TUNE:
-                print('→ [强制] TUNE -> SETTLE (不等进死区)')
-                self._enter_settle()
-            elif ph == PHASE_SETTLE:
-                print('→ [强制] SETTLE -> CRANE (0x42停用, 直接等 crane_done)')
-                self.stm32.is_crane_done = False
-                self.phase = PHASE_CRANE
-                self._stream_reason = '[forced] 0x42 disabled, waiting crane_done...'
+                print('→ [强制] 跳过整体微调，开始按色抓取')
+                self._start_color_grab()
             elif ph in (PHASE_CRANE, PHASE_GRAB):
                 print(f'→ [强制] {ph} (不等 crane_done, 视为抓取完成)')
                 self._pub_rx('crane_done (0x43) [f键强制推进]')
@@ -1042,15 +1055,13 @@ class MergeTurntableLoop:
             mode_desc = (f'单色抓取 {self.total_count} 个, 目标色: '
                          f'{COLOR_NAMES[self.target_color]}'
                          f'({self.target_color})')
-        tx, ty = self.target_xy
         print(f'✅ 摄像头: {self.cam_idx} {self.width}x{self.height}')
         print(f'✅ YOLO ROI: y={self.roi_y}..{self.height}px, {mode_desc}')
         print(f'✅ 坐标原点: 相机主点 '
               f'({self.converter.cx:.1f},{self.converter.cy:.1f})px')
-        print(f'✅ 预设抓取点: ({tx:.0f},{ty:.0f})mm '
-              f'死区±{self.deadzone:.0f}mm '
-              f'连续{self.dz_frames_required}帧进死区触发 SETTLE')
-        print('流程: TUNE -> (死区) SETTLE -> crane_done -> 跟踪下一目标，抓满 '
+        print(f'✅ 三块同框后，圆心连续 {self.stable_frames_required} 帧相距 '
+              f'≤ {self.max_size_mm:g} mm 时开始抓取')
+        print('流程: 整体微调 → 按颜色抓取 → crane_done 换色，抓满 '
               f'{self.total_count} 个后 DONE, 按 q 退出')
         print('-' * 60)
 
@@ -1106,7 +1117,6 @@ class MergeTurntableLoop:
                     self.target_color = color
                     if self.phase == PHASE_TUNE and not self._awaiting_grab_feedback:
                         self._cur_target_color = color
-                        self._dz_count = 0
                         self._reset_smooth()
                     label = '当前目标色' if self._cur_target_color == color else '下一目标色'
                     print(f'🎯 {label}: {COLOR_NAMES[color]}({color})')

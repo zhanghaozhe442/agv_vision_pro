@@ -73,7 +73,7 @@ class TaskManagerManualTest(unittest.TestCase):
         n.qr_detector = Mock()
         n.qr_detector.is_scanning = False
         n.qr_detector.process_frame.return_value = (False, None)
-        n.nav_targets = {0: [0, 0, 50], 1: [1, 0, 50], 2: [2, 0, 50], 3: [3, 0, 50], 4: [4, 0, 50]}
+        n.nav_targets = manager.load_navigation_targets()
         n._publish_status = Mock()
         n._publish_image = Mock()
         n._current_frame = np.zeros((480, 640, 3), dtype=np.uint8)
@@ -98,6 +98,25 @@ class TaskManagerManualTest(unittest.TestCase):
     def tearDown(self):
         for p in reversed(self.patches):
             p.stop()
+
+    def test_navigation_uses_area1_field_coordinates_for_each_batch(self):
+        node = self.node
+        node.send_nav_cmd = True
+        for zone, batch, command in (
+            (1, 1, 'MOVE_ABS 1024 -102 0'),
+            (2, 1, 'MOVE_ABS 76 -1097 0'),
+            (3, 1, 'MOVE_ABS 1930 -1054 18000'),
+            (2, 2, 'MOVE_ABS 109 -1081 0'),
+            (3, 2, 'MOVE_ABS 1950 -1006 18000'),
+            (4, 2, 'MOVE_ABS 4'),
+            (0, 2, 'MOVE_ABS 0'),
+        ):
+            with self.subTest(zone=zone, batch=batch):
+                node.pub_serial_cmd.reset_mock()
+                node.current_batch = batch
+                node._send_navigate(zone)
+                self.assertEqual([call.args[0].data for call in node.pub_serial_cmd.publish.call_args_list],
+                                 [command] * 10)
 
     def test_manual_key_press_transitions(self):
         n = self.node
@@ -213,11 +232,75 @@ class TaskManagerManualTest(unittest.TestCase):
         self.assertEqual(flow.args.first_round_positions, [2, 3, 1])
         self.assertEqual(flow.args.order_colors, [2, 4, 5])
         self.assertEqual((flow.target_ring, flow.color, flow.slot), (1, 2, 2))
+        self.assertEqual((flow.phase, flow.detection_color), ('SEND', 2))
+        n.pub_serial_cmd.publish.reset_mock()
+        x, y = flow.alignment_center
+        reference = [(dict(color_id=4, cx=x, cy=y), (0., 0., 200.))]
+        flow.step(reference)
+        self.assertEqual(n.pub_serial_cmd.publish.call_args.args[0].data, 'VISION_OBS 0 1 4 0 2 0 0 0 5')
         flow.step([(dict(color_id=2, cx=50., cy=60.), (10., -20., 200.))])
-        self.assertEqual(n.pub_serial_cmd.publish.call_args.args[0].data, 'RAWDATA 10 -20 2 0.0')
+        self.assertEqual(n.pub_serial_cmd.publish.call_args.args[0].data, 'VISION_OBS 0 1 4 1 2 10 -20 0 5')
         n.protocol.is_crane_done = True
         flow.step([])
         self.assertEqual((flow.target_ring, flow.color, flow.slot), (2, 4, 3))
+
+    def test_turntable_starts_with_current_color_and_reports_circle_on_same_image(self):
+        n = self.node
+        n._start_stage('turntable')
+        self.assertEqual(n.flow.phase, n.modules[0].PHASE_CRANE)
+        n._stage_preview.draw = Mock(return_value=n._current_frame)
+        materials = [dict(color_id=color, cy=y, box=(x, y, x + 10, y + 10))
+                     for color, x, y in ((4, 120, 30), (5, 180, 30), (2, 150, 60))]
+        n.flow.detector.detect_all = Mock(return_value=[materials[1]])
+        n.flow.detector.box_width_to_mm = Mock(side_effect=lambda box, _: (box[0], box[1] - 60, 200))
+        n._frame_number = 254
+        n._step_stage()
+        self.assertEqual(n.pub_serial_cmd.publish.call_args.args[0].data, 'VISION_OBS 254 1 1 0 4 0 0 0 1')
+        n.crane_done_callback(SimpleNamespace(data=True))
+        self.assertEqual(n.flow.done_count, 0)
+
+        n.pub_serial_cmd.publish.reset_mock()
+        n.flow.detector.detect_all.return_value = materials
+        n._frame_number = 255
+        n._step_stage()
+        self.assertEqual([call.args[0].data for call in n.pub_serial_cmd.publish.call_args_list],
+                         ['VISION_OBS 255 1 1 1 4 120 -30 0 1', 'VISION_OBS 255 1 6 1 0 150 -30 0 1'])
+        n.crane_done_callback(SimpleNamespace(data=True))
+        n.flow.detector.detect_all.return_value = [materials[1]]
+        n._frame_number = 256
+        n._step_stage()
+        self.assertEqual(n.pub_serial_cmd.publish.call_args.args[0].data, 'VISION_OBS 0 2 1 1 5 180 -30 0 1')
+
+    def test_in_station_reports_target_without_chassis_alignment(self):
+        n = self.node
+        n._start_stage('process')
+        self.addCleanup(n.flow.close)
+        flow = n.flow
+        n._stage_preview.draw = Mock(return_value=n._current_frame)
+        flow.detector.process_frame = Mock(return_value={})
+        flow._detect_slots = Mock(return_value={3: (123, -34)})
+        n._frame_number = 43
+        n._step_stage()
+        self.assertEqual(n.pub_serial_cmd.publish.call_args.args[0].data, 'VISION_OBS 43 1 2 1 3 123 -34 0 2')
+        self.assertTrue(flow._waiting_done)
+
+        flow.phase = 'grab'
+        flow._waiting_done = False
+        flow.material_detector.detect_all = Mock(return_value=[dict(color_id=4, conf=.95, box=(20, 30, 40, 60))])
+        flow.material_detector.box_width_to_mm = Mock(return_value=(20., -18., 200.))
+        n._frame_number += 1
+        n._step_stage()
+        self.assertEqual(n.pub_serial_cmd.publish.call_args.args[0].data, 'VISION_OBS 44 1 3 1 4 20 -18 0 3')
+
+        n._slot_colors = [4, 5, 2]
+        n._start_stage('repository')
+        self.addCleanup(n.flow.close)
+        n._stage_preview.draw = Mock(return_value=n._current_frame)
+        n.flow.detector.process_frame = Mock(return_value={})
+        n.flow._detect_slots = Mock(return_value={3: (56, 78)})
+        n._frame_number += 1
+        n._step_stage()
+        self.assertEqual(n.pub_serial_cmd.publish.call_args.args[0].data, 'VISION_OBS 45 1 2 1 3 56 78 0 4')
 
     def test_task_cmd_callback(self):
         n = self.node
@@ -298,7 +381,7 @@ class TaskManagerManualTest(unittest.TestCase):
             n.state_machine_tick()
             self.assertEqual(n.state, 'b1_turntable')
 
-            # WAIT 阶段收到 0x43：被忽略且清理 is_crane_done，避免残留到下一帧 TUNE
+            # 本件尚未发送观测时，旧完成帧不能触发换色。
             n.crane_done_callback(SimpleNamespace(data=True))
             self.assertFalse(n.protocol.is_crane_done)
             self.assertEqual(n.flow.done_count, 0)

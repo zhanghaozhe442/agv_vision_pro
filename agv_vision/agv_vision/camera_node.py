@@ -37,6 +37,7 @@ class CameraNode(Node):
         self.declare_parameter('frame_height', 480)
         self.declare_parameter('fps', 30.0)
         self.declare_parameter('use_qr_camera', True)
+        self.declare_parameter('keep_qr_camera_open', False)
         self.declare_parameter('auto_camera_select', False)
         self.declare_parameter('swap_camera_roles', False)
 
@@ -47,6 +48,7 @@ class CameraNode(Node):
         self.height = self.get_parameter('frame_height').value
         self.fps = self.get_parameter('fps').value
         self.use_qr_cam = self.get_parameter('use_qr_camera').value
+        self.keep_qr_camera_open = self.get_parameter('keep_qr_camera_open').value
         self.auto_camera_select = self.get_parameter('auto_camera_select').value
         self.swap_camera_roles = self.get_parameter('swap_camera_roles').value
         self._camera_keys = {}
@@ -123,7 +125,7 @@ class CameraNode(Node):
 
     def _qr_trigger_callback(self, msg):
         """扫码完成后释放扫码摄像头，避免继续占用 USB 带宽与采集定时器。"""
-        if msg.data:
+        if msg.data or self.keep_qr_camera_open:
             return
         with self.lock:
             self.use_qr_cam = False

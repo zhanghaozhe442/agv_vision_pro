@@ -7,6 +7,8 @@
 | 文件 | 功能 |
 | --- | --- |
 | [rcs_imu_node.cpp](rcs_imu_node.cpp) | 实现 RcsImuNode：连接与重连、丢弃积压旧帧并发布最新采样、转换及调试输出。 |
+| [rcs_imu_algorithm.cpp](rcs_imu_algorithm.cpp) | 静止标定、重力及安装位置补偿、速度位置积分、动态死区和零速约束。 |
+| [rcs_imu_algorithm_node.cpp](rcs_imu_algorithm_node.cpp) | 订阅 `/rcs_imu/data`，发布解算里程计及状态，提供 `/rcs_location_algorithm/reset`。 |
 
 ## 默认接口
 

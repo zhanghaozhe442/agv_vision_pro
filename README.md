@@ -1,6 +1,6 @@
 # AGV ROS 2 源码
 
-本目录对应工作空间的 **`src/` 内容**，可整体作为 `src`，也可将以下四个包放入已有工作空间的 `src/`。不要再将它们嵌入 `agv_vision` 包内部。
+本目录对应工作空间的 **`src/` 内容**，可整体作为 `src`，也可将各包放入已有工作空间的 `src/`。不要再将它们嵌入 `agv_vision` 包内部。
 
 ```text
 src/
@@ -25,24 +25,25 @@ src/
 │   ├── stm32_debug/           # STM32 Qt 调参上位机（BLE/USB/离线仿真）
 │   ├── deprecated_logic/      # 废弃逻辑归档（由动到静、环间粗移等）
 │   └── test/                  # 离线回归测试
-├── rcs_imu/                    # ament_cmake：LPMS IMU 驱动
+├── rcs_imu/                    # ament_cmake：LPMS IMU 驱动及里程计解算
 │   ├── CMakeLists.txt
 │   ├── package.xml
 │   ├── src/
 │   ├── include/rcs_imu/
+│   ├── msg/
 │   ├── config/
 │   ├── launch/
 │   ├── test/
 │   └── third_party/lpms/      # 必需 SDK 源码及许可证
-└── rcs_location/               # ament_cmake：IMU 位置解算
-    ├── CMakeLists.txt
-    ├── package.xml
-    ├── src/
-    ├── include/rcs_location/
-    ├── msg/
-    ├── config/
-    ├── launch/
-    └── test/
+├── rcs_location/               # ament_cmake：0x99 串口全场定位
+│   ├── CMakeLists.txt
+│   ├── package.xml
+│   ├── src/
+│   ├── include/rcs_location/
+│   ├── config/
+│   ├── launch/
+│   └── test/
+└── ls01b_ros/                  # ament_cmake：镭神 LS01B 2D 雷达驱动（ls01b_v2）
 ```
 
 ## 近期核心变更（协作者同步）
@@ -52,7 +53,7 @@ src/
 3. **修复内参距离计算误差**：修复了像素到物理坐标换算时随中心距离增大导致误差变大的问题（见 [coord_converter.py](agv_vision/agv_vision/coord_converter.py)）。
 4. **死区未改**：各工位的视觉死区参数（`dz_center`、`dz_size`、`dz_frames`）保持原样未做改动。
 5. **增加 Qt 调参上位机**：集成 STM32 调参/跑点/四状态机/离线仿真面板至 [stm32_debug](agv_vision/stm32_debug/README.md)，默认走 BLE（不占用 NX 视觉串口），并提供根目录一键脚本 [start_stm32_debug.sh](start_stm32_debug.sh)。
-6. **增加 IMU 接口**：集成 `rcs_imu` 与 `rcs_location`，提供独立启动入口 `imu_serial.launch.py` 及完整视觉入口参数 `enable_imu:=true`。
+6. **独立 IMU 与全场定位**：`rcs_imu` 包含 IMU 读取和解算，支持 `imu_serial.launch.py` 和视觉入口 `enable_imu:=true`。`rcs_location` 从独立串口接收 `0x99` 全场定位帧。
 7. **增加 HSV 备用模式与实时调参**：默认仍使用 YOLO；若赛场临时更换物体，可在 [agv_runtime.yaml](agv_vision/config/agv_runtime.yaml) 将 `material_vision.detector_mode` 改为 `"hsv"`，并用 [hsv_tuner.py](agv_vision/agv_vision/hsv_tuner.py) 实时调参保存。
 
 ## 构建
@@ -124,6 +125,38 @@ ros2 launch agv_vision imu_serial.launch.py imu_port:=/dev/ttyUSB1
 # 完整视觉入口也可追加 enable_imu:=true imu_port:=/dev/ttyUSB1
 ```
 
+全场定位使用 `ros2 launch rcs_location rcs_location.launch.py`，默认接收 `/dev/ttyTHS0` 上的 `0x99` 帧。用 `ros2 topic echo /rcs_location/pose2d` 查看场地 X、Y 和绕 +Z 的航向。
+
+### 独立 LS01B 激光雷达接口
+
+加载 ROS 2 Humble 后，在工作空间根目录编译并启动雷达：
+
+```bash
+colcon build --packages-select ls01b_v2
+source install/setup.bash
+ros2 launch ls01b_v2 ls01b_v2.launch.py
+```
+
+启动入口默认使用本机 CP2102 的 `/dev/serial/by-id/` 路径，波特率为 `460800`。更换转接器时可用 `serial_port:=/dev/serial/by-id/实际设备名` 指定路径。驱动默认发布 `/scan`（`sensor_msgs/msg/LaserScan`），坐标系为 `laser_link`，并提供 `/start_control` 和 `/resolution_control` 服务。
+
+在另一个加载了工作空间的终端检查扫描频率，随后打开 RViz2：
+
+```bash
+ros2 topic hz /scan
+# 确认约 10 Hz 后按 Ctrl+C，再打开 RViz2
+rviz2 -d "$(ros2 pkg prefix --share ls01b_v2)/rviz/ls01b.rviz"
+```
+
+需要前方 90° 点云时，在另一个加载了工作空间的终端运行：
+
+```bash
+ros2 run ls01b_v2 ls01b_front_cloud
+# 另开终端查看前向点云
+rviz2 -d "$(ros2 pkg prefix --share ls01b_v2)/rviz/ls01b_front.rviz"
+```
+
+前向节点从 `/scan` 提取有效回波，以 `laser_link` 的 +X 为中心保留 −45° 到 +45°，并发布 `/points_front`（`sensor_msgs/msg/PointCloud2`）。雷达仍以约 10 Hz 完成 360° 扫描。若安装方向与车头不一致，可在前向节点启动命令后追加 `--ros-args -p front_center_deg:=实际角度`（例如 `90.0`），以雷达坐标系绕 +Z 的正角表示偏转。
+
 ## 模块化任务脚本路径（主状态机 / 单独调试通用）
 
 以下作业模块**既可由主状态机 [task_manager_node_manual.py](agv_vision/agv_vision/task_manager_node_manual.py) 自动调用，也可单独运行进行单工位/单阶段实车或离线调试**：
@@ -149,7 +182,7 @@ ros2 launch agv_vision imu_serial.launch.py imu_port:=/dev/ttyUSB1
 | `best.onnx` 与各处运行模型 | `agv_vision/models/` |
 | `config/agv_runtime.yaml` | `agv_vision/config/agv_runtime.yaml` |
 | 两处 `rcs_imu.yaml` | `rcs_imu/config/rcs_imu.yaml`，采用 AGV 原运行配置 |
-| 两处 `rcs_location_algorithm.yaml` | `rcs_location/config/rcs_location_algorithm.yaml`，采用 AGV 原运行配置 |
+| 旧 `rcs_location_algorithm.yaml` | `rcs_imu/config/rcs_imu_algorithm.yaml`，保留 AGV 原运行参数 |
 
 模型及配置通过包路径定位，支持源码启动和普通安装。`AGV_YOLO_MODEL` 仍可覆盖默认 YOLO 路径；截图保存在当前运行目录，也可用 `AGV_SNAPSHOT_DIR` 指定已有目录。普通构建后修改源码配置需重新构建；需要开发期链接时使用 `colcon build --symlink-install`。
 
@@ -175,7 +208,7 @@ colcon test-result --verbose
 
 - [agv_interfaces：自定义二维码消息](agv_interfaces/README.md)
 - [agv_vision：视觉、串口与主任务](agv_vision/README.md)
-- [rcs_imu：LPMS IMU 驱动](rcs_imu/README.md)
-- [rcs_location：IMU 位置解算](rcs_location/README.md)
+- [rcs_imu：LPMS IMU 驱动及解算](rcs_imu/README.md)
+- [rcs_location：串口全场定位](rcs_location/README.md)
 
 Python 具体模块的说明集中在 [agv_vision/agv_vision](agv_vision/agv_vision/README.md)，区域步骤见 [tasks](agv_vision/agv_vision/tasks/README.md)。

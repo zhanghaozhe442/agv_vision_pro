@@ -367,6 +367,7 @@ class RingPlaceTest:
               f'model={getattr(self.digit_reader, "model_dir", "-")}')
 
         self.stm32 = protocol if protocol is not None else connect_serial(args.port)
+        self.station_observations = getattr(self.stm32, 'station_observations', False) is True
         self.stm32.on_rx_data = self._on_rx
 
     # ---------------- 发送 ----------------
@@ -476,8 +477,14 @@ class RingPlaceTest:
             yaw_angle = 0.0
         valid = [r for r in (1, 2, 3) if r in slot_mm]
 
-        rid, target = self._target(slot_mm)
-        if target is not None:
+        _, target = self._target(slot_mm)
+        sent = False
+        if self.station_observations:
+            self.last_mm = target
+            self._reason = f'ring{self.target_ring} observation={target}'
+            sent = self.stm32.observe_ring(4, self.ring_idx + 1, self.target_ring, target,
+                                            yaw_angle, self.identity.rois)
+        elif target is not None:
             tx, ty = target
             self.last_mm = (tx, ty)
             # 发 (环心 - 死区中心): 下位机把 CIRCLE_CENTRE 坐标趋零,
@@ -490,21 +497,20 @@ class RingPlaceTest:
                 detail=f'visible={valid} dz={self._dz_count}'
                        f'/{self.dz_frames_required} '
                        f'raw=({tx:.0f},{ty:.0f})')
-            if sent and not self._place_sent:
-                self._place_sent = True
-                self._send_t0 = time.time()
-                self._ros_log(f'环{self.target_ring} 首次0x31发送成功，等待0x43；禁止本件盲目粗移')
             self._reason = (f'ring{self.target_ring} send '
                             f'({sx:.1f},{sy:.1f})mm '
                             f'raw({tx:.0f},{ty:.0f})')
         else:
             self._reason = f'waiting ring{self.target_ring} visible...'
 
-        # 死区计数仅用于显示，与本件是否已开始、是否接收0x43无关。
-        if self.target_ring in valid and self._in_deadzone_px(result):
-            self._dz_count += 1
-        else:
-            self._dz_count = 0
+        if sent and target is not None and not self._place_sent:
+            self._place_sent = True
+            self._send_t0 = time.time()
+            self._ros_log(f'环{self.target_ring} 有效坐标已发送，等待0x43')
+
+        if not self.station_observations:
+            # 旧调试界面使用死区计数显示视觉到位。
+            self._dz_count = self._dz_count + 1 if self.target_ring in valid and self._in_deadzone_px(result) else 0
 
         if self._consume_place_done():
             return
@@ -639,7 +645,8 @@ class RingPlaceTest:
         display = frame.copy()
         self.detector.draw_overlay(display, result,
                                    labels=self._slot_labels or None)
-        self._draw_deadzone(display, result, slot_mm)
+        if not self.station_observations:
+            self._draw_deadzone(display, result, slot_mm)
 
         cv2.putText(display,
                     f'[PLACE] ring={self.target_ring}/3 '
@@ -658,12 +665,13 @@ class RingPlaceTest:
             cv2.putText(display, self._reason, (10, 46 + 3 * 20),
                         cv2.FONT_HERSHEY_SIMPLEX, 0.5, (0, 255, 0), 1)
 
-        dz_txt = (f'dz {self._dz_count}/{self.dz_frames_required} '
-                  f'center=({self.dz_center[0]:.0f},{self.dz_center[1]:.0f})mm '
-                  f'rect={self.dz_size[0]:.0f}x{self.dz_size[1]:.0f}px')
+        text = '0x35' if self.station_observations else (
+            f'dz {self._dz_count}/{self.dz_frames_required} '
+            f'center=({self.dz_center[0]:.0f},{self.dz_center[1]:.0f})mm '
+            f'rect={self.dz_size[0]:.0f}x{self.dz_size[1]:.0f}px')
         if self._place_sent:
-            dz_txt += '  ACTIVE / WAIT 0x43'
-        cv2.putText(display, dz_txt, (10, 46 + 4 * 20),
+            text += '  WAIT 0x43'
+        cv2.putText(display, text, (10, 46 + 4 * 20),
                     cv2.FONT_HERSHEY_SIMPLEX, 0.5,
                     (0, 255, 0) if self._place_sent else (0, 200, 255), 1)
 

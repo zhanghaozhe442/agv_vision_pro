@@ -19,7 +19,6 @@
   <exec_depend>cv_bridge</exec_depend>
   <exec_depend>agv_interfaces</exec_depend>
   <exec_depend>rcs_imu</exec_depend>
-  <exec_depend>rcs_location</exec_depend>
   <exec_depend>python3-numpy</exec_depend>
   <exec_depend>python3-opencv</exec_depend>
   <exec_depend>python3-serial</exec_depend>

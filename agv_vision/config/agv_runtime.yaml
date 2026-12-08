@@ -35,6 +35,12 @@ task:
   qr_search_step_mm: 50                   # 扫码搜索微调步长 (mm)
   qr_search_max: 10                       # 扫码搜索最大次数
 
+ring_place_grab:
+  DEADZONE: [6.0, 4.0]                   # 粗加工及码垛的 2 号参考目标对中框，全宽、全高 (像素)
+
+turntable_vision:
+  MAXSIZE: 3.0                            # 三块同框时，连续稳定帧的圆心间最大 XY 距离 (mm)
+
 material_vision:
   detector_mode: "yolo"                   # 物料识别模式: yolo (默认) / hsv
   hsv_min_area: 800                       # HSV 模式最小轮廓面积

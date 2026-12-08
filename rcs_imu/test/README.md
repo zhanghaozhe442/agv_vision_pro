@@ -15,6 +15,6 @@ colcon test --packages-select rcs_imu
 colcon test-result --verbose
 ```
 
-CTest 用例名为 `imu_conversion`，可执行测试目标为 `rcs_imu_conversion_test`。
+CTest 用例 `imu_conversion` 覆盖驱动转换。`imu_algorithm` 覆盖静止初始化、重力补偿、积分、零速约束及异常输入。
 
 [返回上级目录](../README.md)

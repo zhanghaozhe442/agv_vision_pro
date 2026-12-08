@@ -60,13 +60,12 @@ class SerialBridgeNode(ImuSerialMixin, Node):
         auto_conn = self.get_parameter('auto_connect').value
 
         # 串口协议
-        self.stm32 = STM32Protocol(port=port, baud=baud)
+        self.stm32 = STM32Protocol(port=port, baud=baud, vision_heartbeat=True)
 
         # 设置回调
         self.stm32.on_car_reached = self._on_car_reached
         self.stm32.on_rotate_reached = self._on_rotate_reached
         self.stm32.on_crane_done = self._on_crane_done
-        self.stm32.on_ring_shift_status = self._on_ring_shift_status
         self.stm32.on_mcu_heartbeat = self._on_mcu_heartbeat
         self.stm32.on_screen_start = self._on_screen_start
         self.stm32.on_rx_data = self._on_rx_data
@@ -82,7 +81,6 @@ class SerialBridgeNode(ImuSerialMixin, Node):
         self.pub_rotate_reached = self.create_publisher(Bool, '/serial_bridge/rotate_reached', 10)
         self.pub_crane_done = self.create_publisher(Bool, '/serial_bridge/crane_done', 10)
         self.pub_rx = self.create_publisher(String, '/serial_bridge/rx', 20)
-        self.pub_ring_shift_status = self.create_publisher(String, '/serial_bridge/ring_shift_status', 20)
         self.pub_mcu_heartbeat = self.create_publisher(String, '/serial_bridge/mcu_heartbeat', 10)
         self.pub_mcu_ready = self.create_publisher(Bool, '/serial_bridge/mcu_ready', 10)
         self.pub_mcu_state = self.create_publisher(String, '/serial_bridge/mcu_state', 10)
@@ -127,12 +125,14 @@ class SerialBridgeNode(ImuSerialMixin, Node):
         通用指令接口 - 通过字符串发送各种指令
 
         格式:
-          "MOVE_ABS zone_id" - 导航到区域0..4，载荷其余五字节补0
+          "MOVE_ABS x_mm y_mm yaw_cdeg" - 场地绝对位姿；航向逆时针为正
+          "MOVE_ABS zone_id" - 起点 0 或暂存区 4
           "MOVE_REL x y time" - 相对移动
           "ROTATE angle speed" - 旋转
           "LED on/off" - LED
           "CLEAR_GYRO" - 清除陀螺仪
           "POS_CALI enable direction" - 位置校准
+          "VISION_OBS seq job type flags label x y yaw_cdeg station" - 站内观测
           "RAWDATA x y [target_index [yaw]]" - 平面坐标/转盘索引，未配置填0
           "CRANE_EXECUTE action [slot]" - 抓取/放置及可选车上槽号
           "CONNECT" / "DISCONNECT" - 串口连接
@@ -145,8 +145,8 @@ class SerialBridgeNode(ImuSerialMixin, Node):
 
         cmd = parts[0].upper()
         expected = {
-            'MOVE_ABS': (2,), 'MOVE_REL': (4,), 'ROTATE': (3,),
-            'RING_SHIFT': (5,), 'RING_SHIFT_RESUME': (2,), 'RING_SHIFT_RECOVER': (1,),
+            'MOVE_ABS': (2, 4), 'MOVE_REL': (4,), 'ROTATE': (3,),
+            'VISION_OBS': (10,),
             'SELECT_RING': (2,), 'LED': (1, 2), 'CLEAR_GYRO': (1,),
             'POS_CALI': (3,), 'CIRCLE_CENTRE': (3, 4, 5), 'RAWDATA': (3, 4, 5),
             'CRANE_EXECUTE': (2, 3), 'QRCODE': (2,), 'CONNECT': (1,), 'DISCONNECT': (1,),
@@ -164,7 +164,7 @@ class SerialBridgeNode(ImuSerialMixin, Node):
             return
 
         screen_gate = getattr(self, 'screen_start_gate', None)
-        if screen_gate is not None and cmd not in ('CONNECT', 'DISCONNECT', 'RING_SHIFT_RECOVER'):
+        if screen_gate is not None and cmd not in ('CONNECT', 'DISCONNECT'):
             if (not self.stm32.is_connected or
                     (screen_gate.epoch is not None and screen_gate.epoch !=
                      (self._heartbeat_instance, self.stm32.ring_shift_session))):
@@ -173,7 +173,7 @@ class SerialBridgeNode(ImuSerialMixin, Node):
                 self.get_logger().warn('指令等待屏幕启动: ' + cmd + '; ' + screen_gate.reason)
                 return
         gate = getattr(self, 'startup_gate', None)
-        if gate is not None and cmd not in ('CONNECT', 'DISCONNECT', 'RING_SHIFT_RECOVER'):
+        if gate is not None and cmd not in ('CONNECT', 'DISCONNECT'):
             # 连接快速断开/重连也必须等新会话心跳，不能借用上次连接的在线期限。
             if (not self.stm32.is_connected or
                     (gate.epoch is not None and gate.epoch[:2] !=
@@ -183,33 +183,30 @@ class SerialBridgeNode(ImuSerialMixin, Node):
                 self.get_logger().warn('指令等待MCU就绪心跳: ' + cmd + '; ' + gate.reason)
                 return
 
-        if screen_gate is not None and cmd not in ('CONNECT', 'DISCONNECT', 'RING_SHIFT_RECOVER'):
+        if screen_gate is not None and cmd not in ('CONNECT', 'DISCONNECT'):
             if not screen_gate.try_start():
                 return
 
         try:
-            if cmd == 'MOVE_ABS' and len(parts) >= 2:
-                zone_id = int(parts[1])
-                self.stm32.car_move_to_zone(zone_id)
-                self.get_logger().info(f'导航到区域: {zone_id}')
+            if cmd == 'MOVE_ABS':
+                if len(parts) == 4:
+                    x_mm, y_mm, yaw_cdeg = map(int, parts[1:])
+                    sent = self.stm32.car_move_abs(x_mm, y_mm, yaw_cdeg)
+                else:
+                    sent = self.stm32.car_move_to_zone(int(parts[1]))
+                if sent:
+                    self.get_logger().info(f'导航指令已发至 STM32: {msg.data}')
+                else:
+                    self.get_logger().warn(f'导航指令未能发送: {msg.data}')
 
             elif cmd == 'MOVE_REL' and len(parts) >= 4:
                 x, y, t = int(parts[1]), int(parts[2]), int(parts[3])
                 self.stm32.car_move_rel(x, y, t)
                 self.get_logger().info(f'相对移动: ({x}, {y}) 时间={t}')
 
-            elif cmd == 'RING_SHIFT':
-                dx, dy = float(parts[1]), float(parts[2])
-                self.stm32.ring_shift(dx, dy, int(parts[3]), int(parts[4]))
-                self.get_logger().info(f'RING_SHIFT fieldXY=({dx},{dy}) time={parts[3]} request={parts[4]}')
-
-            elif cmd == 'RING_SHIFT_RESUME':
-                if not self.stm32.release_ring_shift(int(parts[1])):
-                    raise ValueError('RING_SHIFT_RESUME requires matching DONE')
-
-            elif cmd == 'RING_SHIFT_RECOVER':
-                self.stm32.ring_shift_channel.recover()
-                self.get_logger().warn('operator confirmed ring shift recovery; old commands cleared')
+            elif cmd == 'VISION_OBS':
+                if not self.stm32.vision_obs_send(*map(int, parts[1:])):
+                    self.get_logger().warn(f'0x35 观测未发送: {msg.data}', throttle_duration_sec=1.0)
 
             elif cmd == 'ROTATE' and len(parts) >= 3:
                 angle, speed = int(parts[1]), int(parts[2])
@@ -314,6 +311,8 @@ class SerialBridgeNode(ImuSerialMixin, Node):
         hex_str = ' '.join(f'{b:02X}' for b in raw)
         if name == 'unknown':
             self.get_logger().warn(f'[串口RX 未识别] len={len(raw)} hex={hex_str}')
+        elif name == 'nav_ack' and raw[3] == 2:
+            self.get_logger().warn(f'[0x2A] 路径 {raw[2]} 被拒绝，原因={raw[6]}')
         else:
             self.get_logger().info(f'[串口RX] {name}: {hex_str}')
         pub_rx = getattr(self, 'pub_rx', None)
@@ -433,14 +432,6 @@ class SerialBridgeNode(ImuSerialMixin, Node):
         msg.data = json.dumps(payload)
         self.pub_mcu_heartbeat.publish(msg)
         self._publish_mcu_ready()
-
-    def _on_ring_shift_status(self, status):
-        payload = asdict(status)
-        payload['stamp_ns'] = self.get_clock().now().nanoseconds
-        msg = String()
-        msg.data = json.dumps(payload)
-        self.pub_ring_shift_status.publish(msg)
-        self.get_logger().info(f'RING_SHIFT_STATUS {msg.data}')
 
     def _on_car_reached(self):
         """车体移动到位回调"""

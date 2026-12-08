@@ -28,6 +28,8 @@
 
 import atexit
 from concurrent.futures import Future
+import json
+import math
 import os
 from pathlib import Path
 import select
@@ -48,9 +50,9 @@ import rclpy
 from rclpy.node import Node
 from sensor_msgs.msg import Image
 from std_msgs.msg import Bool, String
-from agv_vision.ring_shift_protocol import RingShiftBridgeMixin
 from agv_vision.runtime_config import get_section
 from agv_vision.image_bridge import ImageBridge
+from agv_vision.tasks.camera_utils import clamp_int16
 
 from agv_vision.mcu_heartbeat import HeartbeatTaskMixin, HEARTBEAT_DEFAULTS
 from agv_vision.screen_start import SCREEN_START_DEFAULTS, screen_start_qos, manual_start_control
@@ -129,17 +131,47 @@ NAV_STATE_PROMPTS = {
 
 
 from agv_vision.tasks import load_modules as load_tested_modules
-from agv_vision.paths import yolo_model_path
+from agv_vision.paths import package_share, yolo_model_path
 
 
-class BridgeProtocol(RingShiftBridgeMixin):
-    """让测试步骤通过已有串口桥发命令，不直接占用串口。"""
+def load_navigation_targets():
+    """读取启停区 1 的实测站点，转换为毫米和 0.01° 的整数载荷。"""
+    route = package_share() / 'stm32_debug' / 'onsite_route1.json'
+    with route.open(encoding='utf-8') as file:
+        points = {point['name']: point for point in json.load(file)['points']}
+    targets = {}
+    for zone_batch, name in {
+        (1, 1): 'qr_point',
+        (2, 1): 'material_1',
+        (3, 1): 'process_1',
+        (2, 2): 'material_2',
+        (3, 2): 'process_2',
+    }.items():
+        point = points[name]
+        target = point['target']
+        if ((point['ready'] & 1) == 0 or len(target) != 3
+                or any(type(value) not in (float, int) or not math.isfinite(value) for value in target)):
+            raise ValueError(f'启停区 1 的导航点 {name} 缺少有效实测位姿')
+        x_mm, y_mm, yaw_deg = target
+        x, y, yaw = round(x_mm), round(y_mm), round(yaw_deg * 100)
+        if (not -32768 <= x <= 32767 or not -32768 <= y <= 32767
+                or not -180 <= yaw_deg <= 180 or (x in (0, 4) and y == yaw == 0)):
+            raise ValueError(f'启停区 1 的导航点 {name} 无法以坐标格式编码为 0x21')
+        targets[zone_batch] = (x, y, yaw)
+    return targets
+
+
+class BridgeProtocol:
+    """站内任务通过已有串口桥发布观测。"""
+
+    station_observations = True
 
     def __init__(self, node):
         self.node = node
-        self.init_ring_shift()
         self.is_crane_done = False
         self.on_rx_data = None
+        self.frame_seq = 0
+        self.frame_size = (0, 0)
 
     @property
     def is_connected(self):
@@ -147,45 +179,39 @@ class BridgeProtocol(RingShiftBridgeMixin):
             return True
         return self.node._bridge_connected
 
-    @property
-    def is_car_reached(self):
-        return bool(getattr(self.node, '_car_reached', False))
-
-    @is_car_reached.setter
-    def is_car_reached(self, value):
-        self.node._car_reached = bool(value)
-
     def _send(self, command):
         screen_gate = getattr(self.node, 'screen_start_gate', None)
         if screen_gate is not None and not screen_gate.can_run():
             return False
         gate = getattr(self.node, 'startup_gate', None)
-        if gate is not None and command.split()[0] not in ('CONNECT', 'DISCONNECT', 'RING_SHIFT_RECOVER') and not gate.can_run():
-            return False
-        if command.split()[0] in ('RAWDATA', 'CIRCLE_CENTRE') and self.ring_shift_channel.block_visual:
+        if gate is not None and not gate.can_run():
             return False
         if not self.is_connected:
             return False
         self.node.pub_serial_cmd.publish(String(data=command))
         return True
 
-    def car_move_rel(self, x_mm, y_mm, time_ds=30):
-        self.node._car_reached = False
-        self.node._manual_arrive_requested = False
-        return self._send(f'MOVE_REL {int(x_mm)} {int(y_mm)} {int(time_ds)}')
+    def observe(self, station, job, target_type, label, xy=None, yaw_deg=0.0, *,
+                box=None, matches=1, roi=None):
+        flags = int(xy is not None)
+        left, top, width, height = roi or (0, 0, *self.frame_size)
+        if box is not None and len(box) == 4 and width and height:
+            x1, y1, x2, y2 = box
+            if x1 <= left or y1 <= top or x2 >= left + width - 1 or y2 >= top + height - 1:
+                flags |= 0x02
+        if matches > 1:
+            flags |= 0x04
+        if xy is None:
+            x, y, yaw = 0, 0, 0
+        else:
+            x, y = map(clamp_int16, xy)
+            yaw = round(yaw_deg * 100)
+        return self._send(
+            f'VISION_OBS {self.frame_seq} {job} {target_type} {flags} {label} {x} {y} {yaw} {station}')
 
-    def rawdata_send(self, x, y, target_index=0, yaw_angle=0.0):
-        return self._send(f'RAWDATA {x} {y} {target_index} {yaw_angle}')
-
-    def circle_centre_send(self, x, y, ring_id=0, yaw_angle=0.0):
-        return self._send(f'CIRCLE_CENTRE {x} {y} {ring_id} {yaw_angle}')
-
-    def select_ring(self, ring_pos):
-        return self._send(f'SELECT_RING {ring_pos}')
-
-    def crane_execute(self, action, slot=0):
-        suffix = f' {slot}' if slot else ''
-        return self._send(f'CRANE_EXECUTE {action}{suffix}')
+    def observe_ring(self, station, job, ring, xy, yaw_deg, rois):
+        box = next((roi['box'] for roi in rois if roi['label'] == str(ring)), None)
+        return self.observe(station, job, 2, ring, xy, yaw_deg, box=box)
 
     def connect(self):
         self.node.pub_serial_cmd.publish(String(data='CONNECT'))
@@ -246,7 +272,7 @@ class StagePreview:
                 x, y, w, h = flow.args.roi
                 cv2.rectangle(display, (x, y), (x + w, y + h), (0, 200, 200), 1)
             flow.detector.draw_overlay(display, self.results.get('materials', []),
-                                       target_color_id=flow.color)
+                                       target_color_id=flow.detection_color)
             cv2.putText(display, f'{flow.phase} ring={flow.target_ring} '
                         f'color={flow.color} slot={flow.slot}', (10, 22),
                         cv2.FONT_HERSHEY_SIMPLEX, 0.55, (0, 200, 255), 2)
@@ -414,10 +440,7 @@ class TaskManagerNodeManual(HeartbeatTaskMixin, Node):
         self._last_frame_time = None
         self._stage_preview = None
 
-        self.nav_targets = {}
-        for zone, name in enumerate(('start_point', 'qr_board', 'material_area', 'process_area', 'repository')):
-            self.declare_parameter('nav_' + name, [0, 0, 50])
-            self.nav_targets[zone] = self.get_parameter('nav_' + name).value
+        self.nav_targets = load_navigation_targets() if self.send_nav_cmd else {}
 
         self.bridge = ImageBridge()
         self.state = self._startup_wait_state()
@@ -467,7 +490,6 @@ class TaskManagerNodeManual(HeartbeatTaskMixin, Node):
         self.sub_car_reached = self.create_subscription(Bool, '/serial_bridge/car_reached', self.car_reached_callback, 10)
         self.sub_crane_done = self.create_subscription(Bool, '/serial_bridge/crane_done', self.crane_done_callback, 10)
         self.sub_bridge_status = self.create_subscription(String, '/serial_bridge/status', self._bridge_status_callback, 10)
-        self.sub_ring_shift_status = self.create_subscription(String, '/serial_bridge/ring_shift_status', self.protocol.ring_shift_status_callback, 20)
         self.sub_mcu_heartbeat = self.create_subscription(String, '/serial_bridge/mcu_heartbeat', self._mcu_heartbeat_callback, 10)
         self.sub_screen_start = self.create_subscription(
             String, '/serial_bridge/screen_start', self._screen_start_callback, screen_start_qos())
@@ -679,8 +701,6 @@ class TaskManagerNodeManual(HeartbeatTaskMixin, Node):
             monitor = getattr(self, 'mcu_status_monitor', None)
             if monitor is not None:
                 monitor.disconnect()
-        if connected != self._bridge_connected:
-            self.protocol.ring_shift_channel.link_changed()
         if self._bridge_connected and not connected:
             self._disconnected_at = time.monotonic()
         elif connected and self._disconnected_at is not None:
@@ -696,7 +716,6 @@ class TaskManagerNodeManual(HeartbeatTaskMixin, Node):
     def image_callback(self, msg):
         try:
             self._current_frame = self.bridge.imgmsg_to_cv2(msg, 'bgr8')
-            self._current_frame_stamp_ns = msg.header.stamp.sec * 1000000000 + msg.header.stamp.nanosec
             self._frame_number += 1
             self._last_frame_time = time.monotonic()
         except Exception as error:
@@ -876,18 +895,21 @@ class TaskManagerNodeManual(HeartbeatTaskMixin, Node):
         self._nav_prompt_shown = False
 
         if self.send_nav_cmd:
+            if zone_id in (1, 2, 3):
+                batch = 1 if zone_id == 1 else self.current_batch
+                x_mm, y_mm, yaw_cdeg = self.nav_targets[(zone_id, batch)]
+                command = f'MOVE_ABS {x_mm} {y_mm} {yaw_cdeg}'
+            else:
+                command = f'MOVE_ABS {zone_id}'
             for _ in range(10):
-                cmd = String()
-                cmd.data = f'MOVE_ABS {zone_id}'
-                self.pub_serial_cmd.publish(cmd)
-            self.get_logger().info(f'导航指令已发布: MOVE_ABS {zone_id} ×10 '
+                self.pub_serial_cmd.publish(String(data=command))
+            self.get_logger().info(f'区域 {zone_id} 导航指令已发布: {command} ×10 '
                                    '(串口桥编码为 0x21，等待到位确认)')
         else:
             self.get_logger().info(f'导航发送已关闭: 目标区域 {zone_id}，不发送 MOVE_ABS / 0x21')
 
         zone_name = ZONE_NAMES.get(zone_id, f'区域{zone_id}')
-        target = self.nav_targets.get(zone_id, [0, 0, 50])
-        self.get_logger().info(f'开始导航阶段 -> {zone_name}: {target} (等待手动按键到位)')
+        self.get_logger().info(f'开始导航阶段 -> {zone_name} (等待到位确认)')
         self._print_nav_banner()
 
     def _check_nav_arrived(self):
@@ -976,7 +998,7 @@ class TaskManagerNodeManual(HeartbeatTaskMixin, Node):
             for name, value in getattr(self, 'ring_vision_config', {}).items():
                 setattr(args, name, value)
             self.flow = RingProcessTask(args, self.flow_log, protocol=self.protocol)
-            self.get_logger().info('粗加工模块: 数字缓存放置；抓回检查裸露数字跳过空环，YOLO定位物料')
+            self.get_logger().info('粗加工模块: 按任务顺序观测物理环，抓回按任务颜色识别')
         elif stage == 'repository':
             args = repo.parse_args(['--colors', *map(str, self.batch1_colors),
                                     '--positions', *map(str, self.batch1_positions),
@@ -1049,17 +1071,15 @@ class TaskManagerNodeManual(HeartbeatTaskMixin, Node):
             return
         self._consumed_frame = self._frame_number
         flow = self.flow
-        flow.frame_stamp_ns = getattr(self, '_current_frame_stamp_ns', None)
-        cutoff = self.protocol.ring_shift_channel.done_stamp_ns
-        if cutoff and (flow.frame_stamp_ns is None or flow.frame_stamp_ns <= cutoff):
-            self._publish_status('RING_SHIFT: waiting frame captured after DONE/recovery')
-            return
         width, height = flow.args.res, flow.args.res * 3 // 4
         frame = self._current_frame
         if frame.shape[1] * 3 != frame.shape[0] * 4:
-            raise ValueError('已测脚本的相机标定要求4:3图像')
+            self._publish_status(f'{self.state}: 相机标定要求 4:3 图像，已跳过本帧')
+            return
         if frame.shape[:2] != (height, width):
             frame = cv2.resize(frame, (width, height))
+        self.protocol.frame_seq = self._frame_number & 0xFF
+        self.protocol.frame_size = (width, height)
         done = self._stage_preview.step_frame(frame)
         # 保存已叠加检测结果的画面，供窗口及 ROS 图像话题共用。
         try:
