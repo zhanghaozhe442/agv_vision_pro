@@ -7,3 +7,4 @@ install/
 log/
 *.engine
 *_snapshot_*.png
+/training/black_cylinder_yolo26/

@@ -1,6 +1,0 @@
-path: /home/zhanghaozhe/agv_vision_pro/training/black_cylinder_yolo26/dataset
-train: images/train
-val: images/val
-test: images/test
-names:
-  0: black_cylinder
