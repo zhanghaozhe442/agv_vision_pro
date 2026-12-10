@@ -15,16 +15,14 @@
 | [task_manager_node_manual.py](task_manager_node_manual.py) | 完整两轮任务、导航到位确认、扫码、区域作业调度及预览状态。 |
 | [task_code.py](task_code.py) | 严格解析四组任务码，区分颜色顺序、地面环位和车槽。 |
 | [serial_bridge_node.py](serial_bridge_node.py) | ROS 指令到 STM32 串口的桥接，发布连接状态、启动及完成反馈。 |
-| [serial_protocol.py](serial_protocol.py) | 公共串口连接、收发解析和帧编码，包含 0x31/0x33 视觉帧。 |
-| [mcu_heartbeat.py](mcu_heartbeat.py) | 解析 0x25 周期状态，监测 MCU 在线状态，提供可选任务心跳门槛。 |
+| [serial_protocol.py](serial_protocol.py) | 公共串口连接、收发解析和帧编码。主流程与单工位脚本共用 0x35 观测字段。 |
 | [screen_start.py](screen_start.py) | 处理 0x45 本轮启动开关及手动启动请求，不代替导航到位确认。 |
 | [imu_launch.py](imu_launch.py) | 视觉入口与独立 IMU 入口共用的参数、端口检查和节点组装。 |
-| [imu_serial.py](imu_serial.py) | 从 Odometry 提取毫米位置及 0.01 度航向，经公共串口转发 0x66。 |
 | [yolo_detector.py](yolo_detector.py) | 物料颜色类别检测、检测框过滤及坐标接口，支持 ONNX 或 TensorRT 模型。 |
 | [tensorrt_backend.py](tensorrt_backend.py) | 仅在使用 .engine 时加载的 TensorRT 8.x 固定形状执行后端。 |
 | [material_detector.py](material_detector.py) | 包含颜色表及旧 HSV 检测实现；当前主流程只引用 COLOR_NAMES。 |
 | [coord_converter.py](coord_converter.py) | 利用内参、畸变和已知物体尺寸，将像素偏移换算为毫米坐标。 |
-| [detection_filter.py](detection_filter.py) | 坐标 EMA 滤波及处理角度环绕的角度滤波。 |
+| [detection_filter.py](detection_filter.py) | 物料和圆环坐标的 Kalman 滤波、逐帧消抖及环绕感知偏航滤波。 |
 | [ring_detector.py](ring_detector.py) | 同心圆检测、圆心偏移、几何过滤、颜色和稳定性结果。 |
 | [ring_slot_tracker.py](ring_slot_tracker.py) | 环位几何关联及运动补偿基类；预测位置仅用于关联，不作为实测坐标发送。 |
 | [numbered_ring_tracker.py](numbered_ring_tracker.py) | 结合数字绝对身份与位置连续性维持 1/2/3 号环。 |

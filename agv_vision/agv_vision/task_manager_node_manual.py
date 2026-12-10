@@ -50,9 +50,10 @@ import rclpy
 from rclpy.node import Node
 from sensor_msgs.msg import Image
 from std_msgs.msg import Bool, String
+from agv_vision.camera_modes import DEFAULT_MAIN_CAMERA_RES, MAIN_CAMERA_SIZES
 from agv_vision.runtime_config import get_section
 from agv_vision.image_bridge import ImageBridge
-from agv_vision.tasks.camera_utils import clamp_int16
+from agv_vision.serial_protocol import VisionObservationMixin
 
 from agv_vision.mcu_heartbeat import HeartbeatTaskMixin, HEARTBEAT_DEFAULTS
 from agv_vision.screen_start import SCREEN_START_DEFAULTS, screen_start_qos, manual_start_control
@@ -161,17 +162,13 @@ def load_navigation_targets():
     return targets
 
 
-class BridgeProtocol:
+class BridgeProtocol(VisionObservationMixin):
     """站内任务通过已有串口桥发布观测。"""
-
-    station_observations = True
 
     def __init__(self, node):
         self.node = node
         self.is_crane_done = False
         self.on_rx_data = None
-        self.frame_seq = 0
-        self.frame_size = (0, 0)
 
     @property
     def is_connected(self):
@@ -191,27 +188,9 @@ class BridgeProtocol:
         self.node.pub_serial_cmd.publish(String(data=command))
         return True
 
-    def observe(self, station, job, target_type, label, xy=None, yaw_deg=0.0, *,
-                box=None, matches=1, roi=None):
-        flags = int(xy is not None)
-        left, top, width, height = roi or (0, 0, *self.frame_size)
-        if box is not None and len(box) == 4 and width and height:
-            x1, y1, x2, y2 = box
-            if x1 <= left or y1 <= top or x2 >= left + width - 1 or y2 >= top + height - 1:
-                flags |= 0x02
-        if matches > 1:
-            flags |= 0x04
-        if xy is None:
-            x, y, yaw = 0, 0, 0
-        else:
-            x, y = map(clamp_int16, xy)
-            yaw = round(yaw_deg * 100)
+    def vision_obs_send(self, seq, job, target_type, flags, label, x, y, yaw, station):
         return self._send(
-            f'VISION_OBS {self.frame_seq} {job} {target_type} {flags} {label} {x} {y} {yaw} {station}')
-
-    def observe_ring(self, station, job, ring, xy, yaw_deg, rois):
-        box = next((roi['box'] for roi in rois if roi['label'] == str(ring)), None)
-        return self.observe(station, job, 2, ring, xy, yaw_deg, box=box)
+            f'VISION_OBS {seq} {job} {target_type} {flags} {label} {x} {y} {yaw} {station}')
 
     def connect(self):
         self.node.pub_serial_cmd.publish(String(data='CONNECT'))
@@ -254,9 +233,9 @@ class StagePreview:
 
         setattr(owner, method_name, record)
 
-    def step_frame(self, frame):
+    def step_frame(self, frame, frame_seq=None):
         self.results.clear()
-        return self.flow.step_frame(frame)
+        return self.flow.step_frame(frame, frame_seq=frame_seq)
 
     def draw(self, frame):
         flow = self.flow
@@ -385,6 +364,7 @@ class TaskManagerNodeManual(HeartbeatTaskMixin, Node):
         ring_vision_cfg = get_section('ring_vision')
         defaults = {
             'tested_scripts_dir': '',
+            'main_camera_res': DEFAULT_MAIN_CAMERA_RES,
             'tested_action_timeout_sec': task_cfg['tested_action_timeout_sec'],
             'tested_stack_roi': list(task_cfg['tested_stack_roi']),
             'nav_timeout_sec': task_cfg['nav_timeout_sec'],
@@ -979,9 +959,13 @@ class TaskManagerNodeManual(HeartbeatTaskMixin, Node):
         self.protocol.is_crane_done, self.protocol.on_rx_data = False, None
         self._manual_arrive_requested = False
         colors, positions = self._get_batch_data()
+        res = self.get_parameter('main_camera_res').value
+        if res not in MAIN_CAMERA_SIZES:
+            raise ValueError(f'main_camera_res 必须是 {tuple(MAIN_CAMERA_SIZES)}')
+        res_args = ['--res', str(res)]
 
         if stage == 'turntable':
-            args = tt.parse_args([])
+            args = tt.parse_args(res_args)
             args.order = list(colors)
             # 按任务颜色顺序装入车槽1/2/3，粗加工按同一顺序逐项放置。
             args.task_map = {color: slot for slot, color in enumerate(colors, 1)}
@@ -992,7 +976,7 @@ class TaskManagerNodeManual(HeartbeatTaskMixin, Node):
             # 颜色与位置逐项对应，按指令码第2/4组的原始顺序放置。
             args = proc.parse_args(['--colors', *map(str, colors),
                                     '--positions', *map(str, positions),
-                                    '--grab-colors', *map(str, colors)])
+                                    '--grab-colors', *map(str, colors), *res_args])
             args.model, args.timeout = model, timeout
             from agv_vision.ring_process_task import RingProcessTask
             for name, value in getattr(self, 'ring_vision_config', {}).items():
@@ -1002,7 +986,7 @@ class TaskManagerNodeManual(HeartbeatTaskMixin, Node):
         elif stage == 'repository':
             args = repo.parse_args(['--colors', *map(str, self.batch1_colors),
                                     '--positions', *map(str, self.batch1_positions),
-                                    '--slot-colors', *map(str, self._slot_colors)])
+                                    '--slot-colors', *map(str, self._slot_colors), *res_args])
             args.timeout = timeout
             for name, value in getattr(self, 'ring_vision_config', {}).items():
                 setattr(args, name, value)
@@ -1013,9 +997,12 @@ class TaskManagerNodeManual(HeartbeatTaskMixin, Node):
                 '--first-round-colors', *map(str, self._first_round_colors),
                 '--first-round-positions', *map(str, (
                     self.color_to_ring[color] for color in self._first_round_colors)),
-                '--slot-colors', *map(str, self._slot_colors)], integrated=True)
+                '--slot-colors', *map(str, self._slot_colors), *res_args], integrated=True)
             args.model, args.timeout = model, timeout
-            args.roi = list(self.get_parameter('tested_stack_roi').value)
+            roi = self.get_parameter('tested_stack_roi').value
+            width, height = MAIN_CAMERA_SIZES[res]
+            args.roi = [round(value * factor) for value, factor in
+                        zip(roi, (width / 640, height / 480, width / 640, height / 480))]
             for name, value in getattr(self, 'ring_vision_config', {}).items():
                 setattr(args, name, value)
             args.ring_color_map = dict(getattr(self, 'color_to_ring', {}))
@@ -1071,16 +1058,18 @@ class TaskManagerNodeManual(HeartbeatTaskMixin, Node):
             return
         self._consumed_frame = self._frame_number
         flow = self.flow
-        width, height = flow.args.res, flow.args.res * 3 // 4
+        width, height = MAIN_CAMERA_SIZES[flow.args.res]
         frame = self._current_frame
-        if frame.shape[1] * 3 != frame.shape[0] * 4:
-            self._publish_status(f'{self.state}: 相机标定要求 4:3 图像，已跳过本帧')
-            return
         if frame.shape[:2] != (height, width):
-            frame = cv2.resize(frame, (width, height))
-        self.protocol.frame_seq = self._frame_number & 0xFF
-        self.protocol.frame_size = (width, height)
-        done = self._stage_preview.step_frame(frame)
+            frame_height, frame_width = frame.shape[:2]
+            if width == 640 and frame_width * height == frame_height * width:
+                frame = cv2.resize(frame, (width, height))
+            else:
+                self._publish_status(
+                    f'{self.state}: {width}×{height} 标定要求对应的原始图像，'
+                    f'已跳过 {frame_width}×{frame_height} 的图像')
+                return
+        done = self._stage_preview.step_frame(frame, frame_seq=self._frame_number)
         # 保存已叠加检测结果的画面，供窗口及 ROS 图像话题共用。
         try:
             self._display_frame = self._stage_preview.draw(frame)

@@ -28,8 +28,8 @@ IMU 串口 → rcs_imu_node → /rcs_imu/data → rcs_imu_algorithm_node
 ```
 
 `ros2 launch rcs_imu rcs_imu.launch.py` 一起启动驱动和解算，可用 `enable_algorithm:=false` 仅启动驱动。`ros2 launch rcs_imu rcs_imu_algorithm.launch.py` 单独启动解算。
-既有解算节点名、话题和归零服务路径继续用于 AGV 的 `0x66` 转发。状态话题的消息类型迁至 `rcs_imu/msg/ImuState`。
+既有解算节点名、话题和归零服务路径保持不变。状态话题的消息类型迁至 `rcs_imu/msg/ImuState`。
 除标准 IMU 数据外，节点发布连接状态，并可输出欧拉角、角速度调试话题。
-驱动不占用 STM32 控制串口；0x66 转发由视觉包的 `imu_serial.py` 完成。
+驱动不占用 STM32 控制串口。
 
 [返回上级目录](../README.md)

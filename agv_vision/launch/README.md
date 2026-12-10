@@ -18,8 +18,11 @@ ros2 launch agv_vision vision_manual.launch.py serial_port:=/dev/ttyACM0 main_ca
 ros2 launch agv_vision imu_serial.launch.py imu_port:=/dev/ttyUSB1
 ```
 
+在 NX 的源码 `launch` 目录可直接运行 `ros2 launch ./vision_manual.launch.py`，主入口会自动找到 `py38`。
+
 两条命令是不同使用场景。完整主流程也可通过 `enable_imu:=true` 包含 IMU，不要同时重复启动相同设备节点。
 主流程默认主相机直接扫码，`use_qr_camera:=true` 才启动独立扫码节点。
+`main_camera_res:=320` 让主相机采集 320×240，并让各作业使用对应的 2.6 mm 镜头标定。单工位脚本使用 `--res 320` 选择同一套内参。
 `source_dir` 用于源码调试路径；普通安装通过包内已安装入口运行。
 
 ## 扫码相机障碍地图

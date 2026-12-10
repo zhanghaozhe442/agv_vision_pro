@@ -45,7 +45,8 @@ class TaskManagerManualTest(unittest.TestCase):
         n.pub_qr_trigger = Mock()
         n.flow_log = Mock()
         n.get_logger = Mock(return_value=Mock())
-        params = {
+        self.params = {
+            'main_camera_res': 640,
             'tested_action_timeout_sec': 0.0,
             'tested_model_path': '/unused.onnx',
             'tested_stack_roi': [0, 0, 640, 480],
@@ -61,7 +62,7 @@ class TaskManagerManualTest(unittest.TestCase):
             'qr_search_step_mm': 50,
             'qr_search_max': 10,
         }
-        n.get_parameter = lambda name: SimpleNamespace(value=params[name])
+        n.get_parameter = lambda name: SimpleNamespace(value=self.params[name])
         n.nav_timeout = 0.0
         n.send_nav_cmd = False
         n.skip_qr_wait = False
@@ -234,15 +235,47 @@ class TaskManagerManualTest(unittest.TestCase):
         self.assertEqual((flow.target_ring, flow.color, flow.slot), (1, 2, 2))
         self.assertEqual((flow.phase, flow.detection_color), ('SEND', 2))
         n.pub_serial_cmd.publish.reset_mock()
-        x, y = flow.alignment_center
-        reference = [(dict(color_id=4, cx=x, cy=y), (0., 0., 200.))]
+        reference = [(dict(color_id=4, cx=100., cy=100.), (0., 0., 200.))]
         flow.step(reference)
-        self.assertEqual(n.pub_serial_cmd.publish.call_args.args[0].data, 'VISION_OBS 0 1 4 0 2 0 0 0 5')
-        flow.step([(dict(color_id=2, cx=50., cy=60.), (10., -20., 200.))])
-        self.assertEqual(n.pub_serial_cmd.publish.call_args.args[0].data, 'VISION_OBS 0 1 4 1 2 10 -20 0 5')
+        self.assertEqual(n.pub_serial_cmd.publish.call_args.args[0].data, 'VISION_OBS 1 1 4 0 2 0 0 0 5')
+        target = [(dict(color_id=2, cx=50., cy=60.), (10., -20., 200.))]
+        flow.step(target)
+        self.assertEqual(n.pub_serial_cmd.publish.call_args.args[0].data, 'VISION_OBS 2 1 4 0 2 0 0 0 5')
+        flow.step(target)
+        self.assertEqual(n.pub_serial_cmd.publish.call_args.args[0].data, 'VISION_OBS 3 1 4 1 2 10 -20 0 5')
         n.protocol.is_crane_done = True
         flow.step([])
         self.assertEqual((flow.target_ring, flow.color, flow.slot), (2, 4, 3))
+        flow.step(reference)
+        self.assertEqual(n.pub_serial_cmd.publish.call_args.args[0].data, 'VISION_OBS 5 2 4 0 3 0 0 0 5')
+
+    def test_all_work_stages_use_native_320_camera_calibration(self):
+        n = self.node
+        self.params['main_camera_res'] = 320
+        n._first_round_colors = n._slot_colors = [4, 5, 2]
+        n.color_to_ring = {4: 3, 5: 2, 2: 1}
+        for stage in ('turntable', 'process', 'repository', 'stack'):
+            with self.subTest(stage=stage):
+                n._start_stage(stage)
+                if stage != 'stack':
+                    self.addCleanup(n.flow.close)
+                self.assertEqual((n.flow.width, n.flow.height), (320, 240))
+                self.assertEqual((n.flow.converter.fx, n.flow.converter.fy), (219.8405, 221.0568))
+                self.assertEqual((n.flow.converter.cx, n.flow.converter.cy), (166.0506, 124.8607))
+                np.testing.assert_array_equal(n.flow.converter.dist_coeffs,
+                                              [-0.012977, -0.008466, -0.000407, -0.003271, 0.0])
+        self.assertEqual(n.flow.args.roi, [0, 0, 320, 240])
+
+        n._stage_preview.step_frame = Mock(return_value=False)
+        n._stage_preview.draw = Mock()
+        n._frame_number += 1
+        n._step_stage()
+        n._stage_preview.step_frame.assert_not_called()
+
+        n._current_frame = np.zeros((240, 320, 3), dtype=np.uint8)
+        n._frame_number += 1
+        n._step_stage()
+        self.assertIs(n._stage_preview.step_frame.call_args.args[0], n._current_frame)
 
     def test_turntable_starts_with_current_color_and_reports_circle_on_same_image(self):
         n = self.node
@@ -253,23 +286,29 @@ class TaskManagerManualTest(unittest.TestCase):
                      for color, x, y in ((4, 120, 30), (5, 180, 30), (2, 150, 60))]
         n.flow.detector.detect_all = Mock(return_value=[materials[1]])
         n.flow.detector.box_width_to_mm = Mock(side_effect=lambda box, _: (box[0], box[1] - 60, 200))
-        n._frame_number = 254
+        n._frame_number = 252
         n._step_stage()
-        self.assertEqual(n.pub_serial_cmd.publish.call_args.args[0].data, 'VISION_OBS 254 1 1 0 4 0 0 0 1')
+        self.assertEqual(n.pub_serial_cmd.publish.call_args.args[0].data, 'VISION_OBS 252 1 1 0 1 0 0 0 1')
         n.crane_done_callback(SimpleNamespace(data=True))
         self.assertEqual(n.flow.done_count, 0)
 
-        n.pub_serial_cmd.publish.reset_mock()
         n.flow.detector.detect_all.return_value = materials
+        for seq in (253, 254):
+            n._frame_number = seq
+            n._step_stage()
+        n.pub_serial_cmd.publish.reset_mock()
         n._frame_number = 255
         n._step_stage()
         self.assertEqual([call.args[0].data for call in n.pub_serial_cmd.publish.call_args_list],
-                         ['VISION_OBS 255 1 1 1 4 120 -30 0 1', 'VISION_OBS 255 1 6 1 0 150 -30 0 1'])
+                         ['VISION_OBS 255 1 1 1 1 120 -30 0 1', 'VISION_OBS 255 1 6 1 0 150 -30 0 1'])
         n.crane_done_callback(SimpleNamespace(data=True))
         n.flow.detector.detect_all.return_value = [materials[1]]
         n._frame_number = 256
         n._step_stage()
-        self.assertEqual(n.pub_serial_cmd.publish.call_args.args[0].data, 'VISION_OBS 0 2 1 1 5 180 -30 0 1')
+        self.assertEqual(n.pub_serial_cmd.publish.call_args.args[0].data, 'VISION_OBS 0 2 1 0 2 0 0 0 1')
+        n._frame_number = 257
+        n._step_stage()
+        self.assertEqual(n.pub_serial_cmd.publish.call_args.args[0].data, 'VISION_OBS 1 2 1 1 2 180 -30 0 1')
 
     def test_in_station_reports_target_without_chassis_alignment(self):
         n = self.node
@@ -281,16 +320,22 @@ class TaskManagerManualTest(unittest.TestCase):
         flow._detect_slots = Mock(return_value={3: (123, -34)})
         n._frame_number = 43
         n._step_stage()
-        self.assertEqual(n.pub_serial_cmd.publish.call_args.args[0].data, 'VISION_OBS 43 1 2 1 3 123 -34 0 2')
+        self.assertEqual(n.pub_serial_cmd.publish.call_args.args[0].data, 'VISION_OBS 43 1 2 0 3 0 0 0 2')
+        n._frame_number += 1
+        n._step_stage()
+        self.assertEqual(n.pub_serial_cmd.publish.call_args.args[0].data, 'VISION_OBS 44 1 2 1 3 123 -34 0 2')
         self.assertTrue(flow._waiting_done)
 
         flow.phase = 'grab'
-        flow._waiting_done = False
+        flow._reset_ring_state()
         flow.material_detector.detect_all = Mock(return_value=[dict(color_id=4, conf=.95, box=(20, 30, 40, 60))])
         flow.material_detector.box_width_to_mm = Mock(return_value=(20., -18., 200.))
         n._frame_number += 1
         n._step_stage()
-        self.assertEqual(n.pub_serial_cmd.publish.call_args.args[0].data, 'VISION_OBS 44 1 3 1 4 20 -18 0 3')
+        self.assertEqual(n.pub_serial_cmd.publish.call_args.args[0].data, 'VISION_OBS 45 1 3 0 1 0 0 0 3')
+        n._frame_number += 1
+        n._step_stage()
+        self.assertEqual(n.pub_serial_cmd.publish.call_args.args[0].data, 'VISION_OBS 46 1 3 1 1 20 -18 0 3')
 
         n._slot_colors = [4, 5, 2]
         n._start_stage('repository')
@@ -300,7 +345,10 @@ class TaskManagerManualTest(unittest.TestCase):
         n.flow._detect_slots = Mock(return_value={3: (56, 78)})
         n._frame_number += 1
         n._step_stage()
-        self.assertEqual(n.pub_serial_cmd.publish.call_args.args[0].data, 'VISION_OBS 45 1 2 1 3 56 78 0 4')
+        self.assertEqual(n.pub_serial_cmd.publish.call_args.args[0].data, 'VISION_OBS 47 1 2 0 3 0 0 0 4')
+        n._frame_number += 1
+        n._step_stage()
+        self.assertEqual(n.pub_serial_cmd.publish.call_args.args[0].data, 'VISION_OBS 48 1 2 1 3 56 78 0 4')
 
     def test_task_cmd_callback(self):
         n = self.node

@@ -20,6 +20,7 @@ from pathlib import Path
 if __package__ in (None, ''):
     sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
+from agv_vision.camera_modes import MAIN_CAMERA_SIZES
 from agv_vision.image_bridge import ImageBridge
 from agv_vision.camera_discovery import discover_cameras, select_camera_roles
 
@@ -35,6 +36,7 @@ class CameraNode(Node):
         self.declare_parameter('qr_camera_index', 1)
         self.declare_parameter('frame_width', 640)
         self.declare_parameter('frame_height', 480)
+        self.declare_parameter('main_camera_res', 0)
         self.declare_parameter('fps', 30.0)
         self.declare_parameter('use_qr_camera', True)
         self.declare_parameter('keep_qr_camera_open', False)
@@ -46,6 +48,10 @@ class CameraNode(Node):
         self.qr_idx = self.get_parameter('qr_camera_index').value
         self.width = self.get_parameter('frame_width').value
         self.height = self.get_parameter('frame_height').value
+        main_res = self.get_parameter('main_camera_res').value
+        if main_res and main_res not in MAIN_CAMERA_SIZES:
+            raise ValueError(f'main_camera_res 必须是 {tuple(MAIN_CAMERA_SIZES)} 或 0（使用 frame_width / frame_height）')
+        self.main_frame_size = MAIN_CAMERA_SIZES[main_res] if main_res else (self.width, self.height)
         self.fps = self.get_parameter('fps').value
         self.use_qr_cam = self.get_parameter('use_qr_camera').value
         self.keep_qr_camera_open = self.get_parameter('keep_qr_camera_open').value
@@ -85,7 +91,7 @@ class CameraNode(Node):
         self.get_logger().info(
             f'摄像头节点启动: 自动检索={self.auto_camera_select}, '
             f'主={self._camera_source("main")}, 扫码={self._camera_source("qr")}, '
-            f'分辨率={self.width}x{self.height}, FPS={self.fps}'
+            f'主相机分辨率={self.main_frame_size[0]}x{self.main_frame_size[1]}, FPS={self.fps}'
         )
 
     def _camera_source(self, role):
@@ -103,16 +109,17 @@ class CameraNode(Node):
             self._auto_sources = sources
         return self._auto_sources.get(role)
 
-    def _open_camera(self, index):
+    def _open_camera(self, index, size=None):
         """与已测脚本一致：Linux 使用 V4L2，先设 MJPEG 再设分辨率。"""
         if index is None:
             return None
         backend = cv2.CAP_V4L2 if sys.platform.startswith('linux') else cv2.CAP_ANY
         cap = cv2.VideoCapture(index, backend)
         if cap.isOpened():
+            width, height = size if size is not None else (self.width, self.height)
             cap.set(cv2.CAP_PROP_FOURCC, cv2.VideoWriter_fourcc(*'MJPG'))
-            cap.set(cv2.CAP_PROP_FRAME_WIDTH, self.width)
-            cap.set(cv2.CAP_PROP_FRAME_HEIGHT, self.height)
+            cap.set(cv2.CAP_PROP_FRAME_WIDTH, width)
+            cap.set(cv2.CAP_PROP_FRAME_HEIGHT, height)
             cap.set(cv2.CAP_PROP_FPS, self.fps)
             cap.set(cv2.CAP_PROP_BUFFERSIZE, 1)
         return cap
@@ -158,9 +165,10 @@ class CameraNode(Node):
                     if self._main_frames == 1:
                         h, w = frame.shape[:2]
                         self.get_logger().info(f'主摄像头首帧已发布: {w}x{h}, /camera/image_raw')
-                        if (w, h) != (self.width, self.height):
+                        if (w, h) != self.main_frame_size:
+                            expected_w, expected_h = self.main_frame_size
                             self.get_logger().warn(
-                                f'实际图像 {w}x{h} 与请求 {self.width}x{self.height} 不同')
+                                f'实际图像 {w}x{h} 与请求 {expected_w}x{expected_h} 不同')
                     if self._main_frames == 30 and frame.max() == 0:
                         self.get_logger().warn('主摄像头返回全黑帧，请检查相机索引、镜头遮挡或曝光')
                 else:
@@ -195,7 +203,7 @@ class CameraNode(Node):
         if self.cap_main:
             self.cap_main.release()
         source = self._camera_source('main')
-        self.cap_main = self._open_camera(source)
+        self.cap_main = self._open_camera(source, self.main_frame_size)
         self._main_frames = 0
         if self.cap_main and self.cap_main.isOpened():
             self.get_logger().info(f'主摄像头已打开: {source}，等待实际图像帧')

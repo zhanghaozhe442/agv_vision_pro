@@ -45,6 +45,12 @@ _FALLBACK_CONFIG = {
     },
     'turntable_vision': {
         'MAXSIZE': 3.0,
+        'roi': [0, 96, 640, 384],
+    },
+    'detection_filter': {
+        'confirm_frames': 2,
+        'lost_frames': 3,
+        'jump_mm': 80.0,
     },
     'material_vision': {
         'detector_mode': 'yolo',

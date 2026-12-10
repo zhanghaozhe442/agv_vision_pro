@@ -1,14 +1,9 @@
 #!/usr/bin/env python3
-"""同色两层码垛测试: 持续发送RAWDATA(XY、圆盘目标索引、yaw)，收到0x43推进目标。
+"""同色两层码垛。按第一轮实际环色映射，从物理环 1 到 3 逐件码垛。
 
-第二轮先确认首轮放在2号环的底块连续3帧进入对中死区，再按物理环号1→2→3码垛。
-第一轮实际颜色/环位对应关系确定当前底块颜色，YOLO检测该色底块并选车上同色槽位。
-本脚本只发送0x33，圆盘转位与放置由下位机处理。
-原Z的两个字节发送当前待放颜色对应的车上圆盘槽号1/2/3。
-复用 agv_vision 的 YOLO ONNX 检测器 (OpenCV DNN)、坐标转换和串口封装。
-圆环检测车体yaw，经EmaFilterAngle(alpha=0.4)滤波后随0x33发送。
-0x33: [39][33][x:int16 LE][y:int16 LE][target_index:uint16 LE][yaw:float32 LE][XOR][FF]，共14字节。
---dry-run 不打开串口；--preview-only 不加载模型、不连接串口。
+逐帧发 0x35（station=5，type=4，label 为车上取料槽号），收到本件 0x43 后推进。
+由下位机按当前目标完成转盘转位和放置。
+--dry-run 预演发送和反馈，--preview-only 只显示相机。
 
 ROS2串口日志 (source ROS2环境后自动启用，也可加 --ros):
     ros2 topic echo /stack_place/serial_log
@@ -18,25 +13,19 @@ ROS2串口日志 (source ROS2环境后自动启用，也可加 --ros):
 import argparse
 import math
 import os
-from pathlib import Path
 import sys
 import time
 
 from agv_vision.paths import package_share, snapshot_dir, yolo_model_path
-from agv_vision.runtime_config import ring_deadzone_size
+from agv_vision.camera_modes import MAIN_CAMERA_SIZES
+from agv_vision.coord_converter import CoordConverter, INTRINSICS, calibration_pixel_scale
+from agv_vision.detection_filter import DetectionFilter, RingYawFilter
+from agv_vision.serial_protocol import STM32Protocol, VisionObservationMixin
 SCRIPT_DIR = snapshot_dir()
 PROJECT_DIR = package_share()
 COLORS = {1: 'red', 2: 'yellow', 3: 'blue', 4: 'green',
           5: 'black', 6: 'lightblue'}
-INTRINSICS = {
-    640: dict(fx=746.69, fy=748.16, cx=329.57, cy=249.59,
-              dist=[-0.103, 0.165, 0.0, 0.0, 0.0]),
-    320: dict(fx=195.1226, fy=195.0716, cx=160.2750, cy=130.7854,
-              dist=[-0.08, 0.13, 0.0, 0.0, 0.0]),
-}
-ALIGN_RING = 2
-ALIGN_FRAMES = 3
-VISION_PHASES = ('ALIGN', 'SEND', 'WAIT_DONE')
+VISION_PHASES = ('SEND', 'WAIT_DONE')
 
 
 def parse_args(argv=None, *, integrated=False):
@@ -55,7 +44,7 @@ def parse_args(argv=None, *, integrated=False):
                    help='第二轮车上槽位1/2/3颜色；用于匹配当前任务色的车上槽号')
     p.add_argument('--select-by-color', action='store_true',
                    help='兼容旧参数；现在始终按颜色匹配第二轮车上槽位')
-    p.add_argument('--res', type=int, choices=(320, 640), default=640)
+    p.add_argument('--res', type=int, choices=MAIN_CAMERA_SIZES, default=640)
     p.add_argument('--model', default=yolo_model_path(),
                    help='YOLO onnx 模型路径 (默认项目根目录 best.onnx)')
     p.add_argument('--conf', type=float, default=0.35)
@@ -67,7 +56,7 @@ def parse_args(argv=None, *, integrated=False):
     p.add_argument('--depth-range', nargs=2, type=float, default=[1.0, 32767.0],
                    metavar=('MIN', 'MAX'))
     p.add_argument('--timeout', type=float, default=0.0,
-                   help='首次有效0x33发送后等待0x43秒数；0不限；断线等待时间不计入')
+                   help='首次有效0x35发送后等待0x43秒数；0不限；断线等待时间不计入')
     p.add_argument('--dry-run', action='store_true', help='检测/状态机预演，不连接串口')
     p.add_argument('--preview-only', action='store_true', help='只看相机，不加载模型/串口')
     p.add_argument('--headless', action='store_true', help='禁用窗口；无DISPLAY时自动启用')
@@ -84,7 +73,7 @@ def parse_args(argv=None, *, integrated=False):
     p.add_argument('--ros-topic', default='/stack_place/serial_log',
                    help='串口收发日志话题，std_msgs/String (默认 %(default)s)')
     p.add_argument('--first-round-positions', nargs=3, type=int, choices=(1,2,3),
-                   help='必填：与第一轮实际颜色逐项对应的环号，决定首轮2号环底块和码垛顺序')
+                   help='必填：与第一轮实际颜色逐项对应的环号，决定各环底块颜色和码垛顺序')
     args = p.parse_args(argv)
     if args.first_round_positions is not None:
         if sorted(args.first_round_positions) != [1,2,3] or args.first_round_colors is None:
@@ -107,7 +96,7 @@ def parse_args(argv=None, *, integrated=False):
                                                            key=lambda item: item[1])]
     if not integrated and not args.preview_only and not args.dry_run and not args.port:
         p.error('实机运行需要 --port；预演请用 --dry-run')
-    args.min_area = args.min_area if args.min_area is not None else (800 if args.res == 640 else 200)
+    args.min_area = args.min_area if args.min_area is not None else round(800 * calibration_pixel_scale(args.res) ** 2)
     numbers = (args.conf, args.iou, args.min_area, args.diameter_mm,
                args.timeout, args.duration, *args.depth_range)
     if not all(math.isfinite(v) for v in numbers):
@@ -178,12 +167,12 @@ class RosSerialLogPublisher:
             self._rclpy.shutdown(context=self._context)
 
 
-class DryRunProtocol:
+class DryRunProtocol(VisionObservationMixin):
     """只模拟接口，不打开串口，不发机械动作。"""
     is_connected = True
     is_crane_done = False
 
-    def rawdata_send(self, x, y, target_index, yaw_angle=0.0):
+    def vision_obs_send(self, seq, job, target_type, flags, label, x, y, yaw, station):
         return True
 
     def disconnect(self):
@@ -191,15 +180,12 @@ class DryRunProtocol:
 
 
 class StackPlaceFlow:
-    """先对中首轮2号环底块，再按环1→2→3发送坐标并等待0x43。"""
+    """按物理环 1→2→3 发送底块观测并等待 0x43。"""
 
     def __init__(self, args, protocol, emit=print, clock=time.monotonic,
                  serial_log=None):
-        from agv_vision.detection_filter import EmaFilterAngle
-
         self.args = args
         self.protocol = protocol
-        self.station_observations = getattr(protocol, 'station_observations', False) is True
         self.emit = emit
         self.clock = clock
         self.serial_log = serial_log
@@ -211,18 +197,15 @@ class StackPlaceFlow:
         self.ring_colors = tuple(color for color, ring in sorted(color_to_ring.items(),
                                                                key=lambda item: item[1]))
         args.order_colors = list(self.ring_colors)
-        self.yaw_filter = EmaFilterAngle(alpha=0.4)
+        self.yaw_filter = RingYawFilter()
+        self.target_filter = DetectionFilter()
         self.yaw_angle = 0.0
         self.index = 0
-        self.phase = 'SEND' if self.station_observations else 'ALIGN'
-        self.alignment_frames = 0
-        self.deadzone = ring_deadzone_size()
-        self.alignment_center = (args.res // 2, args.res * 3 // 8)
+        self.phase = 'SEND'
         self.xyz = None
         self.point = None
         self.sent_at = None
-        self.reason = ('waiting base block' if self.station_observations
-                       else 'waiting to align first-layer block on ring 2')
+        self.reason = 'waiting base block'
         self.raw_count = 0
         self.place_count = 0
         self.resume_phase = None
@@ -250,7 +233,7 @@ class StackPlaceFlow:
 
     @property
     def detection_color(self):
-        return self.ring_colors[ALIGN_RING - 1] if self.phase == 'ALIGN' else self.color
+        return self.color
 
     def reject(self, reason):
         self.xyz = self.point = None
@@ -273,8 +256,6 @@ class StackPlaceFlow:
     def _wait_for_serial(self, reason):
         if self.phase != 'WAIT_SERIAL':
             self.resume_phase = self.phase
-            if self.phase == 'ALIGN':
-                self.alignment_frames = 0
             self.disconnected_at = self.clock()
             self.next_connect_at = self.disconnected_at
             self.pending_done = (self.resume_phase == 'WAIT_DONE'
@@ -282,6 +263,7 @@ class StackPlaceFlow:
             self.phase = 'WAIT_SERIAL'
             self.reject(reason)
             self.yaw_filter.reset()
+            self.target_filter.reset()
             self.yaw_angle = 0.0
             self._log_serial('SERIAL_DISCONNECTED ' + reason)
             self.emit('[WAIT_SERIAL] %s; retry every 2s' % reason)
@@ -331,24 +313,11 @@ class StackPlaceFlow:
             return None
         return point, tuple(raw)
 
-    def _align_ring2(self, candidates):
-        same_color = [(m, xyz) for m, xyz in candidates if m.get('color_id') == self.detection_color]
-        block = self._select_base_block(same_color, ALIGN_RING)
-        if block is None:
-            self.alignment_frames = 0
-            return False
-        (x, y), _ = block
-        cx, cy = self.alignment_center
-        width, height = self.deadzone
-        in_deadzone = abs(x - cx) <= width / 2 and abs(y - cy) <= height / 2
-        self.alignment_frames = self.alignment_frames + 1 if in_deadzone else 0
-        self.reason = f'ring 2 color {self.detection_color}: aligned {self.alignment_frames}/{ALIGN_FRAMES}'
-        return self.alignment_frames >= ALIGN_FRAMES
-
-    def step(self, candidates, ring_result=None):
+    def step(self, candidates, ring_result=None, frame_seq=None):
         """candidates为ROI内物块；ring_result为全图圆环检测，用于车体yaw。"""
         if self.phase in ('DONE', 'ERROR'):
             return
+        self.protocol.begin_vision_frame(MAIN_CAMERA_SIZES[self.args.res], frame_seq)
         if self.phase == 'WAIT_SERIAL':
             self._try_reconnect()
             return
@@ -365,6 +334,7 @@ class StackPlaceFlow:
                 self.place_count += 1
                 self.reject('waiting base block on next ring')
                 self.yaw_filter.reset()
+                self.target_filter.reset()
                 self.yaw_angle = 0.0
                 self.sent_at = None
                 self.phase = 'DONE' if self.index == 3 else 'SEND'
@@ -378,59 +348,44 @@ class StackPlaceFlow:
         waiting = self.phase == 'WAIT_DONE'
         if not waiting:
             self.protocol.is_crane_done = False  # 清除等待阶段以外的旧反馈。
-        if self.phase == 'ALIGN':
-            if not self._align_ring2(candidates):
-                return
-            self.phase = 'SEND'
 
-        ring_result = ring_result or {}
-        yaw = ring_result.get('yaw_angle')
-        if (ring_result.get('ring_count', 0) >= 2
-                and yaw is not None and math.isfinite(yaw)):
-            self.yaw_angle = self.yaw_filter.update(yaw)
-        else:
-            self.yaw_filter.reset()
-            self.yaw_angle = 0.0
+        self.yaw_angle = self.yaw_filter.update(ring_result or {})
         same_color = [(m, xyz) for m, xyz in candidates if m.get('color_id') == self.color]
         target = self._select_base_block(same_color, self.target_ring)
-        command = 'VISION_OBS(0x35)' if self.station_observations else 'RAWDATA(0x33)'
-        code = '0x35' if self.station_observations else '0x33'
-        if self.station_observations:
-            box = same_color[0][0].get('box') if same_color else None
-            xy = target[1][:2] if target is not None else None
-            sent = self.protocol.observe(5, self.placement, 4, self.color, xy=xy,
+        xyz = self.target_filter.update(target[1] if target is not None else None)
+        xy = xyz[:2] if xyz is not None else None
+        box = same_color[0][0].get('box') if same_color else None
+        try:
+            sent = self.protocol.observe(5, self.placement, 4, self.slot, xy=xy,
                                          yaw_deg=self.yaw_angle, box=box, matches=len(same_color),
                                          roi=self.args.roi)
-        if target is None:
-            return
-        self.point, self.xyz = target
-        # Z只用于本地估深/有效性检查，线上第三字段是当前目标槽号。
-        payload = (int(round(self.xyz[0])), int(round(self.xyz[1])), self.slot)
-        if not self.station_observations:
-            try:
-                sent = self.protocol.rawdata_send(*payload, yaw_angle=self.yaw_angle)
-            except OSError:
-                sent = False
+        except OSError:
+            sent = False
         if not sent:
-            self._log_serial('TX_FAILED %s x=%d y=%d mm target_index=%d yaw_angle=%sdeg' %
-                             (command, *payload, self.yaw_angle))
-            self._wait_for_serial(f'{command} write failed')
+            self._log_serial(f'TX_FAILED VISION_OBS(0x35) job={self.placement} color={self.color} xy={xy}')
+            self._wait_for_serial('VISION_OBS(0x35) write failed')
             return
+        if xyz is None:
+            if target is not None:
+                self.reject(f'ring={self.target_ring}: confirming base block')
+            return
+
+        self.point, self.xyz = target[0], xyz
+        x, y = map(round, xy)
         self.raw_count += 1
-        self._log_serial('TX %s x=%d y=%d mm target_index=%d '
-                         'yaw_angle=%sdeg placement=%d color=%s(%d) slot=%d ring=%d' %
-                         (command, *payload, self.yaw_angle, self.placement, COLORS[self.color], self.color,
-                          self.slot, self.target_ring))
-        self.reason = 'ring=%d %s XY=%s mm target_index=%d yaw=%.2fdeg; waiting 0x43' % (
-            self.target_ring, command, payload[:2], payload[2], self.yaw_angle)
+        self._log_serial(f'TX VISION_OBS(0x35) x={x} y={y} mm yaw_angle={self.yaw_angle:.2f}deg '
+                         f'job={self.placement} color={COLORS[self.color]}({self.color}) '
+                         f'slot={self.slot} ring={self.target_ring}')
+        self.reason = (f'ring={self.target_ring} 0x35 XY=({x},{y}) mm '
+                       f'yaw={self.yaw_angle:.2f}deg; waiting 0x43')
         if waiting:
             return
         # 保留本次发送期间收到的新完成反馈。
         self.phase = 'WAIT_DONE'
         self.sent_at = self.clock()
-        self.emit('[%sTX %s] placement=%d color=%s target_index=%d ring=%d; place handled by STM32' %
-                  ('DRY ' if self.args.dry_run else '', code, self.placement, COLORS[self.color], self.slot,
-                   self.target_ring))
+        prefix = 'DRY ' if self.args.dry_run else ''
+        self.emit(f'[{prefix}TX 0x35] placement={self.placement} color={COLORS[self.color]} '
+                  f'slot={self.slot} ring={self.target_ring}')
 
     def simulate_done(self):
         if self.args.dry_run and self.phase == 'WAIT_DONE':
@@ -461,12 +416,11 @@ class StackPlaceTask(StackPlaceFlow):
     """供完整状态机调用；检测、坐标换算和码垛步骤均由本文件管理。"""
 
     def __init__(self, args, protocol, ros_pub=None):
-        from agv_vision.coord_converter import CoordConverter
         from agv_vision.material_detector import create_material_detector
         from agv_vision.ring_detector import RingDetector
 
         super().__init__(args, protocol, serial_log=ros_pub.publish if ros_pub else None)
-        self.width, self.height = args.res, args.res * 3 // 4
+        self.width, self.height = MAIN_CAMERA_SIZES[args.res]
         if args.roi and (min(args.roi[:2]) < 0 or min(args.roi[2:]) <= 0
                          or args.roi[0] + args.roi[2] > self.width
                          or args.roi[1] + args.roi[3] > self.height):
@@ -479,7 +433,7 @@ class StackPlaceTask(StackPlaceFlow):
             model_path=args.model, conf=args.conf, iou=args.iou,
             center_x=self.converter.cx, center_y=self.converter.cy,
             roi=args.roi, min_area=args.min_area)
-        scale = self.width / 640.0
+        scale = calibration_pixel_scale(self.width)
         hough_scale = max(0.25, min(1.0, float(getattr(args, 'hough_scale', 0.5))))
         self.ring_detector = RingDetector({
             'center_x': self.width // 2, 'center_y': self.height // 2,
@@ -491,13 +445,13 @@ class StackPlaceTask(StackPlaceFlow):
             'stability_frames': 8,
             'stability_threshold': 5.0, 'color_detect': False})
 
-    def step_frame(self, frame):
+    def step_frame(self, frame, frame_seq=None):
         if self.phase in VISION_PHASES:
             _, candidates = detect_candidates(self.detector, self.converter, frame, self.args.roi)
             result = self.ring_detector.process_frame(frame)
         else:
             candidates, result = [], None
-        self.step(candidates, result)
+        self.step(candidates, result, frame_seq)
         if self.phase == 'ERROR':
             raise RuntimeError(self.reason)
         return self.phase == 'DONE'
@@ -527,14 +481,13 @@ def run(args):
         cap, camera = open_camera(args.camera)
         if cap is None:
             raise RuntimeError('cannot open camera')
-        width, height = set_camera_resolution(cap, args.res, args.res * 3 // 4)
-        if not args.preview_only and (width, height) != (args.res, args.res * 3 // 4):
+        width, height = set_camera_resolution(cap, *MAIN_CAMERA_SIZES[args.res])
+        if not args.preview_only and (width, height) != MAIN_CAMERA_SIZES[args.res]:
             raise RuntimeError('actual camera size differs from calibrated --res')
         if args.roi and (args.roi[0] + args.roi[2] > width or args.roi[1] + args.roi[3] > height):
             raise ValueError('--roi exceeds camera frame')
         flow = None
         if not args.preview_only:
-            from agv_vision.coord_converter import CoordConverter
             from agv_vision.material_detector import create_material_detector
             from agv_vision.ring_detector import RingDetector
             k = INTRINSICS[args.res]
@@ -544,7 +497,7 @@ def run(args):
                 model_path=args.model, conf=args.conf, iou=args.iou,
                 center_x=converter.cx, center_y=converter.cy,
                 roi=args.roi, min_area=args.min_area)
-            scale = width / 640.0
+            scale = calibration_pixel_scale(width)
             hough_scale = max(0.25, min(1.0, float(getattr(args, 'hough_scale', 0.5))))
             ring_detector = RingDetector({
                 'center_x': width // 2, 'center_y': height // 2,
@@ -561,8 +514,7 @@ def run(args):
             if args.dry_run:
                 protocol = DryRunProtocol()
             else:
-                from agv_vision.tasks.stack_protocol import StackSTM32Protocol
-                protocol = StackSTM32Protocol(port=args.port, baud=args.baud)
+                protocol = STM32Protocol(port=args.port, baud=args.baud, vision_heartbeat=True)
 
                 def on_serial_rx(name, raw):
                     raw_hex = bytes(raw).hex(' ')
@@ -578,11 +530,8 @@ def run(args):
             print('Stack ring order: 1 -> 2 -> 3; base colors: ' +
                   ' -> '.join(COLORS[c] for c in args.order_colors))
             slot_order = [args.slot_colors.index(c) + 1 for c in args.order_colors]
-            print('RAWDATA(0x33) only; turntable rotation/place handled by STM32')
-            print('0x33: XY int16 + target_index uint16 + filtered yaw float32, 14 bytes')
-            print('Target index order: ' + ' -> '.join(map(str, slot_order)))
-            print(f'Align first-layer ring 2 color {COLORS[flow.detection_color]} for '
-                  f'{ALIGN_FRAMES} frames, then advance each placement on 0x43')
+            print('车上同色槽位顺序: ' + ' -> '.join(map(str, slot_order)))
+            print('逐帧发送 0x35 底块观测，收到 0x43 推进当前件')
         print('camera=%s %dx%d GUI=%s mode=%s' %
               (camera, width, height, gui, 'preview' if args.preview_only else
                'dry-run' if args.dry_run else 'serial'))

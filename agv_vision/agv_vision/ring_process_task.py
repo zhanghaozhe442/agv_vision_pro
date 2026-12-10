@@ -11,9 +11,11 @@ _REPO_ROOT=Path(__file__).resolve().parents[1]
 if str(_REPO_ROOT) not in sys.path:
     sys.path.insert(0,str(_REPO_ROOT))
 
-from agv_vision.ring_identity_cache import RingIdentityVision,default_digit_model_dir
+from agv_vision.ring_identity_cache import RingIdentityVision
 
 
+from agv_vision.camera_modes import MAIN_CAMERA_SIZES
+from agv_vision.coord_converter import calibration_pixel_scale
 from agv_vision.tasks import ring_place_grab as legacy
 from agv_vision.paths import yolo_model_path
 
@@ -32,12 +34,10 @@ class RingProcessTask(legacy.RingPlaceGrabTest):
             confirm_readings=getattr(args,'ring_confirm_readings',3),
             change_readings=getattr(args,'ring_change_readings',5),
             memory_seconds=getattr(args,'ring_cache_sec',3.),
-            interval=getattr(args,'ring_digit_interval_sec',.1),match_dist=90.*self.width/640.)
+            interval=getattr(args,'ring_digit_interval_sec',.1),match_dist=90.0 * calibration_pixel_scale(self.width))
         self.slot_tracker=self.identity.tracker
         self.digit_reader=self.identity.reader
         self.identity_worker=None
-        self._last_result={}
-        self._last_slots={}
         self._serial_link_up=None
 
     def _detect_slots(self,result,frame=None):
@@ -48,29 +48,11 @@ class RingProcessTask(legacy.RingPlaceGrabTest):
         slots={}
         for item in tracked:
             xyz=self.converter.ring_offset_to_mm(item['cx']-self.detector.center_x,
-                    item['cy']-self.detector.center_y,result.get('min_radius',self.args.min_radius))
+                    item['cy']-self.detector.center_y, result.get('min_radius', self.args.min_radius),
+                    reference_px=(self.detector.center_x, self.detector.center_y))
             if xyz is not None and np.isfinite(xyz[:2]).all():
                 slots[item['slot_id']]=(xyz[0],xyz[1])
         return slots
-
-    def _send_circle_centre(self,ox,oy,ring_id,yaw_angle,detail=''):
-        # v1: 0x31第三字段是本次车上取料槽号，地面环号仅用于视觉选目标。
-        return super()._send_circle_centre(ox,oy,self.place_idx+1,yaw_angle,
-                                          detail=f'ground_ring={ring_id} '+detail)
-
-    def step_frame(self,frame):
-        self._last_result,self._last_slots={},{}
-        if self.phase==legacy.PHASE_PLACE:
-            if not self._consume_step_done('放置'):
-                self._last_result=self.detector.process_frame(frame)
-                self._last_slots=self._detect_slots(self._last_result,frame)
-                self.step_place(self._last_result,self._last_slots)
-        elif self.phase==legacy.PHASE_GRAB:
-            self.step_grab(frame)
-        done=self.place_count==len(self.place_order) and self.grab_count==len(self.grab_order)
-        if self.phase==legacy.PHASE_DONE and not done:
-            raise RuntimeError('粗加工动作超时，未完成全部放置和抓回')
-        return done
 
     def draw(self,frame,result=None,slot_mm=None):
         result=self._last_result if result is None else result
@@ -90,7 +72,6 @@ class RingProcessTask(legacy.RingPlaceGrabTest):
     def restart(self):
         super().restart()
         self.identity.reset()
-        self._last_result,self._last_slots={},{}
 
     def _auto_reconnect_serial(self):
         """独立串口模式: 打印断开/重连提示并自动重连；不占用端口时跳过。"""
@@ -166,7 +147,7 @@ def main(argv=None):
     parser.add_argument('--batch',type=int,choices=(1,2),default=1)
     parser.add_argument('--phase',choices=('place','grab'),default='place')
     parser.add_argument('--model',default=yolo_model_path())
-    parser.add_argument('--res',type=int,choices=(320,640),default=640)
+    parser.add_argument('--res',type=int,choices=MAIN_CAMERA_SIZES,default=640)
     parser.add_argument('--conf',type=float,default=.25)
     parser.add_argument('--frames',type=int,default=0)
     parser.add_argument('--headless',action='store_true')
@@ -212,12 +193,12 @@ def main(argv=None):
         def write(self,data): self.frames.append(bytes(data).hex(' ')); self.count+=1; return len(data)
         def flush(self): pass
         def close(self): self.is_open=False
-    protocol=STM32Protocol(port=cli.serial_port or '/preview')
+    protocol=STM32Protocol(port=cli.serial_port or '/preview', vision_heartbeat=bool(cli.serial_port))
     capture=None
     if cli.serial_port:
         if not protocol.connect():
             raise RuntimeError('串口连接失败: '+cli.serial_port)
-        print(f'串口模式: {cli.serial_port} @ {protocol.baud}；放置0x31，抓回0x33，等待真实0x43反馈',flush=True)
+        print(f'串口模式: {cli.serial_port} @ {protocol.baud}；放置和抓回均使用0x35，等待真实0x43反馈',flush=True)
     else:
         capture=Capture(); protocol._serial=capture; protocol._connected=True
         protocol.preview_mode=True

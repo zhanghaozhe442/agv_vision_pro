@@ -5,7 +5,7 @@
   2. camera_node             - 主摄像头图像
   3. task_manager_node_manual - 手动按键任务状态机 (按回车推进地点)
 
-优先使用 conda project 环境，否则使用启动 launch 的 Python，启动前检查 OpenCV 与 ROS Python 依赖。
+自动查找 conda 的 project 或 py38 环境，启动前检查模型与 ROS Python 依赖。
 可用 python_executable:=/环境路径/bin/python3 覆盖解释器。
 
 用法：
@@ -24,6 +24,7 @@ _LAUNCH_ROOT = str(Path(__file__).resolve().parents[1])
 if _LAUNCH_ROOT not in sys.path:
     sys.path.insert(0, _LAUNCH_ROOT)
 
+from agv_vision.camera_modes import DEFAULT_MAIN_CAMERA_RES, MAIN_CAMERA_SIZES
 from agv_vision.runtime_config import load_runtime_config
 from agv_vision.imu_launch import imu_arguments, imu_bridge_parameters, imu_nodes
 
@@ -43,50 +44,65 @@ def _as_bool(text):
 
 
 def _resolve_python(configured=''):
-    """优先使用已有 project 环境，其他机器使用当前 Python。"""
+    """优先使用当前视觉环境，其次在常用位置查找 project 和 py38。"""
     if configured:
         found = shutil.which(os.path.expanduser(configured))
         if found:
             return found
         raise RuntimeError('找不到指定的 Python: ' + configured)
     candidates = []
+    environment_names = ('project', 'py38')
     active = os.environ.get('CONDA_PREFIX', '')
-    if active and Path(active).name == 'project':
+    if active and Path(active).name in environment_names:
         candidates.append(Path(active) / 'bin/python3')
+    env_dirs = []
     conda_exe = os.environ.get('CONDA_EXE', '')
     if conda_exe:
-        candidates.append(Path(conda_exe).parent.parent / 'envs/project/bin/python3')
-    candidates.extend(Path.home() / root / 'envs/project/bin/python3'
-                      for root in ('miniconda3', 'anaconda3', 'miniforge3', 'mambaforge'))
-    candidates.append(Path.home() / '.conda/envs/project/bin/python3')
+        env_dirs.append(Path(conda_exe).parent.parent / 'envs')
+    env_dirs.extend(Path.home() / root / 'envs'
+                    for root in ('miniconda3', 'anaconda3', 'miniforge3', 'mambaforge', '.conda'))
+    candidates.extend(directory / name / 'bin/python3'
+                      for name in environment_names for directory in env_dirs)
     for candidate in candidates:
         if candidate.is_file() and os.access(candidate, os.X_OK):
             return str(candidate)
     return sys.executable
 
 
-def _check_python_runtime(executable, model_path='', obstacle_model_path=None):
-    models = [model_path] if obstacle_model_path is None else [model_path, obstacle_model_path]
-    tensorrt_models = [str(path).lower().endswith('.engine') for path in models]
-    use_tensorrt = any(tensorrt_models)
-    use_opencv_onnx = not all(tensorrt_models)
-    probe = 'import json,sys,cv2,rclpy,cv_bridge,serial,numpy; '
-    if use_tensorrt:
-        probe += 'import tensorrt; '
-    probe += 'print(json.dumps({"python":sys.executable,"opencv":cv2.__version__}))'
+def _check_python_runtime(executable, models, cwd=None):
+    probe = '''
+import json
+from pathlib import Path
+import sys
+
+import cv2
+import cv_bridge
+import numpy
+import rclpy
+import serial
+
+for model in sys.argv[1:]:
+    path = Path(model)
+    if not path.is_file():
+        raise FileNotFoundError(f'找不到视觉模型: {path.resolve()}')
+    if path.suffix.lower() == '.engine':
+        import tensorrt
+        if tuple(int(part) for part in cv2.__version__.split('.')[:2]) < (4, 5):
+            raise RuntimeError(f'TensorRT 视觉节点需要 OpenCV >= 4.5，当前 {cv2.__version__}')
+    else:
+        try:
+            cv2.dnn.readNetFromONNX(str(path))
+        except cv2.error as error:
+            raise RuntimeError(f'OpenCV {cv2.__version__} 无法加载 ONNX 模型 {path.resolve()}') from error
+print(json.dumps({'python': sys.executable, 'opencv': cv2.__version__}))
+'''
     try:
-        result = subprocess.run([executable, '-c', probe], check=True,
+        result = subprocess.run([executable, '-c', probe, *map(str, models)], cwd=cwd, check=True,
                                 capture_output=True, text=True, timeout=15)
-        runtime = json.loads(result.stdout.strip().splitlines()[-1])
+        return json.loads(result.stdout.strip().splitlines()[-1])
     except (OSError, subprocess.SubprocessError, ValueError, IndexError) as error:
         details = getattr(error, 'stderr', '') or str(error)
         raise RuntimeError('视觉 Python 环境检查失败: ' + executable + '\n' + details) from error
-    version = tuple(int(part) for part in runtime['opencv'].split('.')[:2])
-    required = (5, 0) if use_opencv_onnx else (4, 5)
-    if version < required:
-        minimum = '5.0 (ONNX DNN)' if use_opencv_onnx else '4.5 (TensorRT .engine)'
-        raise RuntimeError(f"视觉任务需要 OpenCV >= {minimum}，当前 {runtime['opencv']}: {executable}")
-    return runtime
 
 
 def _launch_setup(context):
@@ -101,6 +117,7 @@ def _launch_setup(context):
         text = str(value).lower() if isinstance(value, bool) else str(value)
         imu_args.extend(['-p', f'{key}:={text}'])
     camera_index = int(LaunchConfiguration('main_camera_index').perform(context))
+    main_camera_res = int(LaunchConfiguration('main_camera_res').perform(context))
     qr_camera_index = int(LaunchConfiguration('qr_camera_index').perform(context))
     use_qr_camera = _as_bool(
         LaunchConfiguration('use_qr_camera').perform(context))
@@ -112,9 +129,9 @@ def _launch_setup(context):
     task_code_args = ['-p', f'task_code:={task_code}'] if task_code else []
     model_path = LaunchConfiguration('tested_model_path', default=os.environ.get('AGV_YOLO_MODEL', '')).perform(context)
     model_args = ['-p', f'tested_model_path:={json.dumps(model_path)}'] if model_path else []
-    obstacle_config = LaunchConfiguration('obstacle_config').perform(context).strip()
-    obstacle_config = str(Path(obstacle_config).expanduser().resolve()
-                          if obstacle_config else source_dir / 'config' / 'obstacle_mapping.yaml')
+    obstacle_config_arg = LaunchConfiguration('obstacle_config').perform(context).strip()
+    obstacle_config = str(Path(obstacle_config_arg).expanduser().resolve()
+                          if obstacle_config_arg else source_dir / 'config' / 'obstacle_mapping.yaml')
     obstacle_model = LaunchConfiguration('obstacle_model_path').perform(context).strip()
     if obstacle_model:
         obstacle_model = str(Path(obstacle_model).expanduser().resolve())
@@ -149,18 +166,27 @@ def _launch_setup(context):
     nav_timeout = float(LaunchConfiguration('nav_timeout_sec').perform(context))
     skip_qr_wait = _as_bool(LaunchConfiguration('skip_qr_wait').perform(context))
 
+    package_dir = source_dir / 'agv_vision'
+    manual_script = package_dir / 'task_manager_node_manual.py'
+    source_mode = manual_script.is_file()
+    models = []
+    if cfg['material_vision']['detector_mode'].strip().lower() != 'hsv':
+        models.append(model_path or source_dir / 'models' / 'best.onnx')
+    if enable_obstacles:
+        if obstacle_model:
+            models.append(obstacle_model)
+        elif not obstacle_config_arg:
+            models.append(source_dir / 'models' / 'black_cylinder_yolo26n.onnx')
     python_executable = _resolve_python(LaunchConfiguration('python_executable').perform(context))
-    runtime = _check_python_runtime(python_executable, model_path, obstacle_model if enable_obstacles else None)
+    runtime = _check_python_runtime(python_executable, models, cwd=source_dir if source_mode else None)
     python_bin = Path(python_executable).parent
     runtime_env = {'PATH': str(python_bin) + os.pathsep + os.environ.get('PATH', '')}
     if (python_bin.parent / 'conda-meta').is_dir():
         runtime_env.update(CONDA_PREFIX=str(python_bin.parent), CONDA_DEFAULT_ENV=python_bin.parent.name)
 
-    package_dir = source_dir / 'agv_vision'
-    manual_script = package_dir / 'task_manager_node_manual.py'
     actions = [LogInfo(msg=f"[视觉运行环境] Python: {runtime['python']}, OpenCV: {runtime['opencv']}")]
 
-    if manual_script.is_file():
+    if source_mode:
         pythonpath = str(source_dir)
         if os.environ.get('PYTHONPATH'):
             pythonpath += os.pathsep + os.environ['PYTHONPATH']
@@ -189,6 +215,7 @@ def _launch_setup(context):
                     str(package_dir / 'camera_node.py'),
                     '--ros-args',
                     '-p', f'main_camera_index:={camera_index}',
+                    '-p', f'main_camera_res:={main_camera_res}',
                     '-p', f'qr_camera_index:={qr_camera_index}',
                     '-p', f'use_qr_camera:={str(use_qr_camera).lower()}',
                     '-p', f'keep_qr_camera_open:={str(enable_obstacles).lower()}',
@@ -218,6 +245,7 @@ def _launch_setup(context):
                     *model_args,
                     *heartbeat_args,
                     *ring_args,
+                    '-p', f'main_camera_res:={main_camera_res}',
                     '-p', f'enable_qr_scan:={str(enable_qr_scan).lower()}',
                     '-p', f'nav_timeout_sec:={nav_timeout}',
                     '-p', f'skip_qr_wait:={str(skip_qr_wait).lower()}',
@@ -251,6 +279,7 @@ def _launch_setup(context):
                 name='camera_node',
                 parameters=[{
                     'main_camera_index': camera_index,
+                    'main_camera_res': main_camera_res,
                     'qr_camera_index': qr_camera_index,
                     'use_qr_camera': use_qr_camera,
                     'keep_qr_camera_open': enable_obstacles,
@@ -287,6 +316,7 @@ def _launch_setup(context):
                     **({'tested_model_path': model_path} if model_path else {}),
                     **ring_params,
                     **heartbeat_params,
+                    'main_camera_res': main_camera_res,
                     'enable_qr_scan': enable_qr_scan,
                     'nav_timeout_sec': nav_timeout,
                     'skip_qr_wait': skip_qr_wait,
@@ -294,6 +324,21 @@ def _launch_setup(context):
                 output='screen',
             ),
         ])
+
+    if _as_bool(LaunchConfiguration('enable_web_preview').perform(context)):
+        if source_mode:
+            actions.append(ExecuteProcess(
+                cmd=[python_executable, '-u', '-m', 'agv_vision.web_preview'],
+                **common,
+            ))
+        else:
+            actions.append(Node(
+                package='agv_vision',
+                prefix=[python_executable],
+                additional_env=runtime_env,
+                executable='web_preview',
+                output='screen',
+            ))
 
     if not Path(serial_port).exists():
         actions.append(LogInfo(
@@ -318,7 +363,7 @@ def generate_launch_description():
         *imu_arguments(),
         DeclareLaunchArgument(
             'python_executable', default_value='',
-            description='节点Python；ONNX需要OpenCV>=5，TensorRT .engine需要OpenCV>=4.5及TensorRT'),
+            description='节点 Python；留空自动查找 project 或 py38，并检查模型兼容性'),
         DeclareLaunchArgument('tested_model_path', default_value=os.environ.get('AGV_YOLO_MODEL', ''),
                              description='YOLO .onnx或NX .engine模型；留空使用节点默认值'),
         DeclareLaunchArgument(
@@ -330,6 +375,12 @@ def generate_launch_description():
         DeclareLaunchArgument(
             'main_camera_index', default_value='0',
             description='主摄像头索引'),
+        DeclareLaunchArgument(
+            'main_camera_res', default_value=str(DEFAULT_MAIN_CAMERA_RES),
+            choices=[str(width) for width in MAIN_CAMERA_SIZES],
+            description='主相机与作业标定分辨率宽度，默认 1920×1080'),
+        DeclareLaunchArgument('enable_web_preview', default_value='true',
+                             description='随主流程启动 8080 端口的网页预览'),
         DeclareLaunchArgument(
             'qr_camera_index', default_value='1',
             description='独立扫码摄像头索引（use_qr_camera:=true 时生效）'),

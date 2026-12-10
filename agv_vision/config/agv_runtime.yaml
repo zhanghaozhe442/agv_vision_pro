@@ -27,7 +27,7 @@ startup_gate:
 
 task:
   task_code: "412+321+214+312"            # 默认/备用任务码
-  tested_stack_roi: [0, 0, 640, 480]      # 码垛检测 ROI [x, y, w, h]
+  tested_stack_roi: [0, 0, 640, 288]      # 码垛检测 ROI [x, y, w, h]，以 640×480 为基准
   tested_action_timeout_sec: 0.0          # 作业超时 (秒，0=不超时)
   nav_timeout_sec: 0.0                    # 手动导航超时 (秒，0=不超时)
   qr_scan_timeout_sec: 6.0                # 扫码超时 (秒)
@@ -36,10 +36,16 @@ task:
   qr_search_max: 10                       # 扫码搜索最大次数
 
 ring_place_grab:
-  DEADZONE: [6.0, 4.0]                   # 粗加工及码垛的 2 号参考目标对中框，全宽、全高 (像素)
+  DEADZONE: [0, 0]                   # 粗加工及码垛的 2 号参考目标对中框，全宽、全高 (像素) 6.0 4.0
 
 turntable_vision:
   MAXSIZE: 3.0                            # 三块同框时，连续稳定帧的圆心间最大 XY 距离 (mm)
+  roi: [0, 0, 640, 288]                  # 转盘 YOLO ROI [x, y, w, h]，以 640×480 为基准（默认切掉上方1/5）
+
+detection_filter:
+  confirm_frames: 2                      # 目标初现或位置突变后，连续有效帧数
+  lost_frames: 3                         # 连续缺测后清空滤波，再出现时重新确认
+  jump_mm: 80.0                          # 相邻测量超过此距离，需重新确认位置
 
 material_vision:
   detector_mode: "yolo"                   # 物料识别模式: yolo (默认) / hsv

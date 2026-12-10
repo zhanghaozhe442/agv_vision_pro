@@ -19,6 +19,27 @@ import cv2
 import math
 
 
+# 主作业相机按采集宽度选择内参。畸变顺序为 k1, k2, p1, p2, k3。
+INTRINSICS = {
+    640: dict(fx=746.69, fy=748.16, cx=329.57, cy=249.59,
+              dist=[-0.103, 0.165, 0.0, 0.0, 0.0]),
+    # 2026-12-09 采集的 2.6 mm 镜头标定，320×240。
+    320: dict(fx=219.8405, fy=221.0568, cx=166.0506, cy=124.8607,
+              dist=[-0.012977, -0.008466, -0.000407, -0.003271, 0.0]),
+    # 2026-12-10，原始 1920×1080 MJPG 图像，重投影 RMS 0.414881 px。
+    1920: dict(fx=793.74977778, fy=798.73463069, cx=977.50572442, cy=516.72965029,
+               dist=[0.00998814, -0.06053084, -0.00028975, 0.00019313, 0.02194419]),
+}
+
+
+def calibration_pixel_scale(width):
+    """Scale 640-mode pixel thresholds by magnification at the same distance."""
+    if width != 1920:
+        return width / 640.0
+    native, base = INTRINSICS[width], INTRINSICS[640]
+    return (native['fx'] + native['fy']) / (base['fx'] + base['fy'])
+
+
 class CoordConverter:
     """像素→毫米坐标转换"""
 
@@ -138,7 +159,7 @@ class CoordConverter:
         y_mm = offset_y_px * z_mm / self.fy
         return x_mm, y_mm
 
-    def ring_offset_to_mm(self, offset_x_px, offset_y_px, ring_radius_px):
+    def ring_offset_to_mm(self, offset_x_px, offset_y_px, ring_radius_px, *, reference_px=None):
         """
         圆环微调: 像素偏移 -> 毫米偏移
 
@@ -148,10 +169,11 @@ class CoordConverter:
         :param offset_x_px: X像素偏移 (质心相对准心)
         :param offset_y_px: Y像素偏移
         :param ring_radius_px: 最内圈圆环半径 (像素)
+        :param reference_px: 原图上的准心坐标，默认使用标定光心
         :return: (x_mm, y_mm, z_mm) 毫米偏移 + 估算深度
         """
-        px = self.cx + offset_x_px
-        py = self.cy + offset_y_px
+        ref_x, ref_y = reference_px if reference_px is not None else (self.cx, self.cy)
+        px, py = ref_x + offset_x_px, ref_y + offset_y_px
         if ring_radius_px > 0:
             ring_diameter_px = self.undistort_span(
                 px - ring_radius_px, py, px + ring_radius_px, py
@@ -161,7 +183,7 @@ class CoordConverter:
         z_mm = self.estimate_depth(ring_diameter_px, self.ring_diameter_mm)
 
         # 去畸变偏移量
-        cx_undist, cy_undist = self.undistort_point(self.cx, self.cy)
+        cx_undist, cy_undist = self.undistort_point(ref_x, ref_y)
         px_undist, py_undist = self.undistort_point(px, py)
         dx_undist = px_undist - cx_undist
         dy_undist = py_undist - cy_undist

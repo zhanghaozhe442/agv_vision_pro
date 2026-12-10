@@ -51,7 +51,7 @@ src/
 1. **删除由动到静逻辑**：移除早期转盘帧差“由动到静”等待逻辑，现检测到目标色即逐帧发送坐标；旧实现归档至 [turntable_monitor.py](agv_vision/deprecated_logic/turntable_monitor.py)。
 2. **删除环间微调（底盘粗移）逻辑**：粗加工区与暂存区 1/2/3 环切换已改为下位机直接解算云台移动，移除各任务中的 `ring_shift_controller` 调用；旧代码与测试归档至 [deprecated_logic](agv_vision/deprecated_logic/README.md)。
 3. **修复内参距离计算误差**：修复了像素到物理坐标换算时随中心距离增大导致误差变大的问题（见 [coord_converter.py](agv_vision/agv_vision/coord_converter.py)）。
-4. **死区未改**：各工位的视觉死区参数（`dz_center`、`dz_size`、`dz_frames`）保持原样未做改动。
+4. **站内观测统一使用 0x35**：主流程和各单工位脚本共用物料、圆环和码垛观测，下位机负责对准和动作。Kalman 滤波和消抖配置见 [agv_runtime.yaml](agv_vision/config/agv_runtime.yaml)。
 5. **增加 Qt 调参上位机**：集成 STM32 调参/跑点/四状态机/离线仿真面板至 [stm32_debug](agv_vision/stm32_debug/README.md)，默认走 BLE（不占用 NX 视觉串口），并提供根目录一键脚本 [start_stm32_debug.sh](start_stm32_debug.sh)。
 6. **独立 IMU 与全场定位**：`rcs_imu` 包含 IMU 读取和解算，支持 `imu_serial.launch.py` 和视觉入口 `enable_imu:=true`。`rcs_location` 从独立串口接收 `0x99` 全场定位帧。
 7. **增加 HSV 备用模式与实时调参**：默认仍使用 YOLO；若赛场临时更换物体，可在 [agv_runtime.yaml](agv_vision/config/agv_runtime.yaml) 将 `material_vision.detector_mode` 改为 `"hsv"`，并用 [hsv_tuner.py](agv_vision/agv_vision/hsv_tuner.py) 实时调参保存。
@@ -67,9 +67,9 @@ colcon build --packages-up-to agv_vision
 source install/setup.bash
 ```
 
-ROS 依赖由各包的 `package.xml` 声明。数字 CNN 还需要所选节点 Python 环境中的 `onnxruntime`；通用 OCR 后端额外需要 `rapidocr`。ONNX YOLO 沿用原项目的 **OpenCV ≥ 5.0** 要求，系统 `python3-opencv` 可能不满足，需要检查实际节点解释器。NX 使用 `.engine` 时需安装匹配的 TensorRT，并使用 OpenCV ≥ 4.5。WeChatQRCode 优先使用 OpenCV contrib 模块，没有 contrib 时沿用 DNN 定位回退。
+ROS 依赖由各包的 `package.xml` 声明。数字 CNN 还需要节点 Python 环境中的 `onnxruntime`，通用 OCR 后端额外需要 `rapidocr`。主入口用节点的 OpenCV DNN 实际加载 ONNX，检查模型兼容性。NX 使用 `.engine` 时需安装匹配的 TensorRT，并使用 OpenCV ≥ 4.5。WeChatQRCode 优先使用 OpenCV contrib 模块，没有 contrib 时沿用 DNN 定位回退。
 
-原有 conda `project` 环境仍会被手动入口优先选用，也可指定 `python_executable`。没有该环境时使用启动 launch 的 Python，并执行相同的依赖检查。
+主入口优先使用已激活的 `project` 或 `py38`，也会自动查找已安装的这两个环境。可以用 `python_executable` 显式指定节点解释器。
 
 ## 启动
 

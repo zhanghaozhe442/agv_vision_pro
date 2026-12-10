@@ -693,7 +693,6 @@ def create_material_detector(
     center_y=240,
     roi=None,
     min_area=800,
-    backend=None,
 ):
     """按配置创建物料检测器：默认 yolo，agv_runtime.yaml 设为 hsv 时切到 MaterialDetector。"""
     resolved = get_material_detector_mode(mode)
@@ -713,5 +712,4 @@ def create_material_detector(
         center_y=center_y,
         roi=roi,
         min_area=min_area,
-        backend=backend,
     )

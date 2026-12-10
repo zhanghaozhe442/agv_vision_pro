@@ -11,7 +11,7 @@
 | [test_ring_identity_cache.py](test_ring_identity_cache.py) | 身份确认、改号、重复编号、过期、缺环及后台样本时效。 |
 | [test_ring_slot_tracker.py](test_ring_slot_tracker.py) | 遮挡、运动补偿、缺环和重新初始化时的环位关联。 |
 | [test_ring_shift_v1.py](test_ring_shift_v1.py) | 0x23/0x24 编解码、请求关联、粗移门槛及视觉阻断。 |
-| [test_serial_protocol_frames.py](test_serial_protocol_frames.py) | 0x31/0x33 的 14 字节编码、普通控制帧及断连不写入行为。 |
+| [test_serial_protocol_frames.py](test_serial_protocol_frames.py) | 串口帧编码、普通控制帧及断连不写入行为。 |
 | [test_stack_place_logic.py](test_stack_place_logic.py) | 地面环顺序、同色车槽匹配、坐标有效性和完成反馈推进。 |
 | [test_task_manager_manual.py](test_task_manager_manual.py) | 完整主状态机阶段切换、导航确认、扫码与码垛映射。 |
 | [test_turntable_feedback.py](test_turntable_feedback.py) | 转盘任务的完成帧去重、回调时序和资源释放。 |

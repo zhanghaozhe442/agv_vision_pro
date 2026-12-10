@@ -1,4 +1,4 @@
-"""码垛0x33目标索引、偏航角和完成反馈的离线回归测试。"""
+"""码垛 0x35 观测、目标顺序、偏航角和反馈的离线回归。"""
 
 import contextlib
 import io
@@ -41,12 +41,14 @@ class StackPlaceLogicTest(unittest.TestCase):
                         '--order-colors', '4', '3', '1'))
                     for ring in (1, 2, 3):
                         color = base_colors[ring]
+                        slot = slots.index(color) + 1
                         self.assertEqual((flow.target_ring, flow.color), (ring, color))
                         candidates = [(dict(color_id=c, cx=100., cy=100.), (10.*c, -50., 200.))
                                       for c in (1, 3, 4)]
                         flow.step(candidates)
-                        self.assertEqual(struct.unpack('<hhHf', self.frames(protocol)[-1][2:-2])[:3],
-                                         (10*color, -50, slots.index(color) + 1))
+                        self.assertEqual(self.payload(self.frames(protocol)[-1])[1:8],
+                                         (ring, 0x41, slot, 10*color, -50, 0, 5))
+                        self.assertEqual(flow.slot, slot)
                         flow.step(candidates)
                         self.assertEqual(flow.target_ring, ring)
                         protocol.is_crane_done = True
@@ -87,54 +89,47 @@ class StackPlaceLogicTest(unittest.TestCase):
                 with self.assertRaises(SystemExit):
                     self.args(extra=('--order-colors', *order))
 
-    def flow(self, slots=(4, 1, 3), extra=(), *, aligned=True):
+    def flow(self, slots=(4, 1, 3), extra=(), *, confirm_frames=1):
         protocol = StackSTM32Protocol()
         protocol._connected = True
-        protocol._serial = Mock(is_open=True)
+        protocol._serial = Mock(is_open=True, write=Mock(side_effect=len))
         flow = StackPlaceFlow(self.args(slots, extra), protocol, emit=Mock())
-        if aligned:
-            self.align(flow)
+        if confirm_frames is not None:
+            flow.target_filter.confirm_frames = confirm_frames
         return flow, protocol
-
-    def align(self, flow):
-        x, y = flow.alignment_center
-        reference = self.candidate(flow.detection_color, x=x, y=y)
-        for _ in range(3):
-            flow.step(reference)
-        self.assertEqual(flow.phase, 'SEND')
 
     def candidate(self, color=1, x=100., z=375., y=100.):
         return [(dict(color_id=color, cx=x, cy=y), (12., -50., z))]
 
-    def frames(self, protocol):
-        return [bytes(c.args[0]) for c in protocol._serial.write.call_args_list]
+    @staticmethod
+    def payload(frame):
+        return struct.unpack('<BBBBhhhBB', frame[2:-2])
 
-    def test_all_slot_permutations_send_current_target_index_only(self):
-        for slots in permutations((1, 3, 4)):
-            with self.subTest(slots=slots):
-                flow, protocol = self.flow(slots)
-                for color in (1, 3, 4):
-                    start = len(self.frames(protocol))
-                    for _ in range(3):
-                        flow.step(self.candidate(color))
-                    self.assertEqual(flow.phase, 'WAIT_DONE')
-                    sent = self.frames(protocol)[start:]
-                    self.assertEqual(len(sent), 3)
-                    for frame in sent:
-                        self.assertEqual(frame[1], 0x33)
-                        self.assertEqual(struct.unpack('<hhHf', frame[2:-2]),
-                                         (12, -50, slots.index(color) + 1, 0.0))
-                    flow.step(self.candidate(color))
-                    self.assertEqual(len(self.frames(protocol)), start + 4)
-                    protocol.is_crane_done = True
-                    flow.step([])
-                    self.assertIsNone(flow.xyz)
-                self.assertEqual(flow.phase, 'DONE')
-                self.assertEqual(flow.place_count, 3)
-                self.assertTrue(all(f[1] == 0x33 for f in self.frames(protocol)))
-                count = len(self.frames(protocol))
-                flow.step(self.candidate())
-                self.assertEqual(len(self.frames(protocol)), count)
+    def frames(self, protocol, visible_only=True):
+        frames = [bytes(c.args[0]) for c in protocol._serial.write.call_args_list]
+        return [frame for frame in frames if frame[4] & 1] if visible_only else frames
+
+    def test_0x35_uses_label_and_job_with_invisible_then_filtered_coordinates(self):
+        flow, protocol = self.flow(confirm_frames=None)
+        flow.step(self.candidate(), frame_seq=255)
+        self.assertEqual(flow.phase, 'SEND')
+        flow.step(self.candidate(), {'ring_count': 2, 'yaw_angle': 179.}, frame_seq=256)
+        flow.step([(dict(color_id=1, cx=100., cy=100.), (22., -50., 375.))],
+                  {'ring_count': 2, 'yaw_angle': -179.}, frame_seq=257)
+        flow.step([], frame_seq=258)
+        first, confirmed, updated, missed = self.frames(protocol, visible_only=False)
+        for frame in (first, confirmed, updated, missed):
+            self.assertEqual((len(frame), frame[1], frame[-1]), (16, 0x35, 0xFF))
+            checksum = 0
+            for value in frame[1:-2]:
+                checksum ^= value
+            self.assertEqual(frame[-2], checksum)
+        self.assertEqual(self.payload(first), (255, 1, 0x40, 2, 0, 0, 0, 5, 0))
+        self.assertEqual(self.payload(confirmed), (0, 1, 0x41, 2, 12, -50, 17900, 5, 0))
+        self.assertTrue(12 < self.payload(updated)[4] < 22)
+        self.assertTrue(17900 < abs(self.payload(updated)[6]) <= 18000)
+        self.assertEqual(self.payload(missed), (2, 1, 0x40, 2, 0, 0, 0, 5, 0))
+        self.assertEqual(flow.phase, 'WAIT_DONE')
 
     def test_first_target_away_from_reference_deadzone_accepts_completion(self):
         flow, protocol = self.flow()
@@ -146,33 +141,6 @@ class StackPlaceLogicTest(unittest.TestCase):
         self.assertEqual((flow.phase, flow.index, flow.slot), ('SEND', 1, 3))
         self.assertEqual(len(self.frames(protocol)), 1)
 
-    def test_alignment_only_counts_consecutive_frames_of_the_first_layer_ring2_color(self):
-        flow, protocol = self.flow(extra=('--first-round-positions', '3', '1', '2'), aligned=False)
-        self.assertEqual((flow.color, flow.detection_color), (3, 4))
-        x, y = flow.alignment_center
-        wrong_at_center = self.candidate(3, x=x, y=y)
-        reference = self.candidate(4, x=x, y=y)
-        first = self.candidate(3, x=200.)
-        protocol.is_crane_done = True
-        for _ in range(3):
-            flow.step(wrong_at_center + self.candidate(4, x=200.))
-        self.assertEqual(flow.alignment_frames, 0)
-        self.assertFalse(protocol.is_crane_done)
-
-        for interrupted in ([], reference * 2, self.candidate(4, x=x, y=y, z=0),
-                            self.candidate(4, x=200.)):
-            flow.step(reference + first)
-            flow.step(reference + first)
-            flow.step(interrupted + first)
-            self.assertEqual((flow.phase, flow.alignment_frames), ('ALIGN', 0))
-        flow.step(reference + first)
-        flow.step(reference + first)
-        self.assertFalse(self.frames(protocol))
-        flow.step(reference + first)
-        frame, = self.frames(protocol)
-        self.assertEqual(struct.unpack('<hhHf', frame[2:-2]), (12, -50, 3, 0.0))
-        self.assertEqual((flow.target_ring, flow.color, flow.phase), (1, 3, 'WAIT_DONE'))
-
     def test_invalid_detection_skips_send_without_starting_wait(self):
         flow, protocol = self.flow()
         for candidates in ([], self.candidate(3), self.candidate(z=0.)):
@@ -181,25 +149,25 @@ class StackPlaceLogicTest(unittest.TestCase):
             self.assertIsNone(flow.sent_at)
             self.assertFalse(self.frames(protocol))
 
-    def test_failed_rawdata_waits_for_serial_without_resending_old_data(self):
+    def test_failed_observation_waits_for_serial_without_resending_old_data(self):
         flow, protocol = self.flow()
         logs = []
         flow.serial_log = logs.append
         flow.clock = Mock(return_value=0.)
-        protocol.rawdata_send = Mock(return_value=False)
+        protocol.vision_obs_send = Mock(return_value=False)
         protocol.connect = Mock(return_value=False)
         protocol.disconnect = Mock()
         for _ in range(4):
             flow.step(self.candidate())
         self.assertEqual(flow.phase, 'WAIT_SERIAL')
-        protocol.rawdata_send.assert_called_once_with(12, -50, 2, yaw_angle=0.0)
+        protocol.vision_obs_send.assert_called_once_with(1, 1, 4, 1, 2, 12, -50, 0, 5)
         protocol.connect.assert_called_once()
-        self.assertIn('TX_FAILED RAWDATA(0x33)', logs[0])
+        self.assertIn('TX_FAILED VISION_OBS(0x35)', logs[0])
         self.assertIn('SERIAL_DISCONNECTED', logs[1])
         self.assertEqual((flow.index, flow.slot), (0, 2))
         self.assertFalse(self.frames(protocol))
 
-    def test_completion_during_first_rawdata_send_is_preserved(self):
+    def test_completion_during_first_observation_send_is_preserved(self):
         flow, protocol = self.flow()
         calls = []
 
@@ -223,7 +191,6 @@ class StackPlaceLogicTest(unittest.TestCase):
         logs = []
         flow = StackPlaceFlow(args, DryRunProtocol(),
                              emit=Mock(), serial_log=logs.append)
-        self.align(flow)
         for _ in range(3):
             flow.step(self.candidate())
         self.assertEqual(flow.phase, 'WAIT_DONE')
@@ -253,12 +220,11 @@ class StackPlaceLogicTest(unittest.TestCase):
         frames = self.frames(protocol)
         self.assertEqual(len(logs), len(frames))
         for log, frame in zip(logs, frames):
-            self.assertEqual(len(frame), 14)
-            x, y, target, yaw = struct.unpack('<hhHf', frame[2:-2])
-            self.assertIn('TX RAWDATA(0x33) x=%d y=%d mm target_index=%d' %
-                          (x, y, target), log)
-            self.assertIn('yaw_angle=%sdeg' % yaw, log)
-            self.assertIn('placement=1 color=red(1) slot=2', log)
+            self.assertEqual(len(frame), 16)
+            _, job, _, slot, x, y, yaw, _, _ = self.payload(frame)
+            self.assertIn(f'TX VISION_OBS(0x35) x={x} y={y} mm', log)
+            self.assertIn(f'yaw_angle={yaw / 100:.2f}deg', log)
+            self.assertIn(f'job={job} color=red(1) slot={slot}', log)
             self.assertNotIn(' z=', log)
             self.assertFalse(log.startswith('DRY '))
         flow.step([])
@@ -291,7 +257,7 @@ class StackPlaceLogicTest(unittest.TestCase):
                 with self.subTest(target=target, yaw=yaw):
                     _, protocol = self.flow()
                     self.assertTrue(protocol.rawdata_send(-32768, 32767, target, yaw))
-                    frame, = self.frames(protocol)
+                    frame, = self.frames(protocol, visible_only=False)
                     self.assertEqual(len(frame), 14)
                     self.assertEqual(frame[:2], bytes([0x39, 0x33]))
                     x, y, sent_target, sent_yaw = struct.unpack('<hhHf', frame[2:-2])
@@ -305,9 +271,9 @@ class StackPlaceLogicTest(unittest.TestCase):
     def test_base_rawdata_protocol_has_fourteen_bytes(self):
         protocol = STM32Protocol()
         protocol._connected = True
-        protocol._serial = Mock(is_open=True)
+        protocol._serial = Mock(is_open=True, write=Mock(side_effect=len))
         protocol.rawdata_send(12, -50)
-        frame, = self.frames(protocol)
+        frame, = self.frames(protocol, visible_only=False)
         self.assertEqual(len(frame), 14)
         self.assertEqual(struct.unpack('<hhHf', frame[2:-2]), (12, -50, 0, 0.0))
 
@@ -327,7 +293,7 @@ class StackPlaceLogicTest(unittest.TestCase):
         flow, protocol = self.flow()
         flow.step(self.candidate(z=500.))
         frame, = self.frames(protocol)
-        self.assertEqual(struct.unpack('<H', frame[6:8])[0], 2)
+        self.assertEqual(self.payload(frame)[1:8], (1, 0x41, 2, 12, -50, 0, 5))
         self.assertEqual(flow.xyz[2], 500.)
 
     def test_rawdata_uses_filtered_vehicle_yaw_and_logs_it(self):
@@ -336,17 +302,20 @@ class StackPlaceLogicTest(unittest.TestCase):
         flow.serial_log = logs.append
         for yaw in (1.25, 3.75, 0.0):
             flow.step(self.candidate(), {'ring_count': 2, 'yaw_angle': yaw})
-        for frame, expected in zip(self.frames(protocol), (1.25, 2.25, 1.35)):
-            self.assertAlmostEqual(struct.unpack('<f', frame[8:12])[0], expected, places=5)
-        self.assertTrue(any('yaw_angle=2.25deg' in log for log in logs))
+        first, second, third = (self.payload(frame)[6] for frame in self.frames(protocol))
+        self.assertEqual(first, 125)
+        self.assertTrue(first < second < 375)
+        self.assertTrue(0 < third < second)
+        self.assertTrue(any(f'yaw_angle={second / 100:.2f}deg' in log for log in logs))
         protocol.is_crane_done = True
         flow.step([])
         self.assertIsNone(flow.yaw_filter.value)
         flow.step(self.candidate(color=3), {'ring_count': 3, 'yaw_angle': -2.5})
-        self.assertEqual(struct.unpack('<f', self.frames(protocol)[-1][8:12])[0], -2.5)
+        self.assertEqual(self.payload(self.frames(protocol)[-1])[6], -250)
 
     def test_yaw_detection_loss_resets_filter(self):
         invalid_results = (None, {'ring_count': 1, 'yaw_angle': 0.0},
+                           {'ring_count': 3, 'centers_3': [], 'yaw_angle': 0.0},
                            {'ring_count': 2, 'yaw_angle': None},
                            {'ring_count': 3, 'yaw_angle': float('nan')})
         for invalid in invalid_results:
@@ -355,16 +324,15 @@ class StackPlaceLogicTest(unittest.TestCase):
                 for result in ({'ring_count': 3, 'yaw_angle': 12.0}, invalid,
                                {'ring_count': 2, 'yaw_angle': -1.25}):
                     flow.step(self.candidate(x=105.), result)
-                angles = [struct.unpack('<f', frame[8:12])[0]
-                          for frame in self.frames(protocol)]
-                self.assertEqual(angles, [12.0, 0.0, -1.25])
+                angles = [self.payload(frame)[6] for frame in self.frames(protocol)]
+                self.assertEqual(angles, [1200, 0, -125])
 
     def test_yaw_filter_handles_wraparound(self):
         flow, protocol = self.flow()
         for yaw in (179.0, -179.0):
             flow.step(self.candidate(x=105.), {'ring_count': 3, 'yaw_angle': yaw})
         frame = self.frames(protocol)[-1]
-        self.assertAlmostEqual(struct.unpack('<f', frame[8:12])[0], 179.8, places=4)
+        self.assertTrue(17900 < abs(self.payload(frame)[6]) <= 18000)
 
     def test_timeout_still_stops_connected_wait_without_sending(self):
         flow, protocol = self.flow(extra=('--timeout', '1'))
@@ -423,8 +391,8 @@ class StackPlaceLogicTest(unittest.TestCase):
         self.assertEqual(len(self.frames(protocol)), 1)
         flow.step([(dict(color_id=1, cx=105., cy=100.), (32., -20., 400.))],
                   {'ring_count': 2, 'yaw_angle': -2.5})
-        self.assertEqual(struct.unpack('<hhHf', self.frames(protocol)[-1][2:-2]),
-                         (32, -20, 2, -2.5))
+        self.assertEqual(self.payload(self.frames(protocol)[-1])[1:8],
+                         (1, 0x41, 2, 32, -20, -250, 5))
 
     def test_wait_done_reconnect_pauses_timeout_and_resumes_fresh_stream(self):
         flow, protocol = self.flow(extra=('--timeout', '1'))
@@ -455,8 +423,8 @@ class StackPlaceLogicTest(unittest.TestCase):
         flow.step([(dict(color_id=1, cx=100., cy=100.), (32., -20., 400.))])
         self.assertEqual(flow.phase, 'WAIT_DONE')
         self.assertEqual(len(self.frames(protocol)), 4)
-        self.assertEqual(struct.unpack('<hhHf', self.frames(protocol)[-1][2:-2]),
-                         (32, -20, 2, 0.0))
+        self.assertEqual(self.payload(self.frames(protocol)[-1])[1:8],
+                         (1, 0x41, 2, 32, -20, 0, 5))
         self.assertEqual(flow.index, 0)
         protocol.is_crane_done = True
         flow.step([])
@@ -476,8 +444,10 @@ class StackPlaceLogicTest(unittest.TestCase):
                       {'ring_count': 2, 'yaw_angle': 3.75})
         frames = self.frames(protocol)
         self.assertEqual(len(frames), 7)
-        self.assertEqual(struct.unpack('<hhHf', frames[-1][2:-2])[:3], (23, -37, 2))
-        self.assertAlmostEqual(struct.unpack('<f', frames[3][8:12])[0], 2.25)
+        self.assertEqual(self.payload(frames[-1])[1:4], (1, 0x41, 2))
+        self.assertTrue(12 < self.payload(frames[-1])[4] < 23)
+        self.assertTrue(-50 < self.payload(frames[-1])[5] < -37)
+        self.assertTrue(125 < self.payload(frames[3])[6] < 375)
         self.assertEqual(flow.sent_at, 0.)
         protocol.disconnect = Mock()
         protocol.connect = Mock()
@@ -488,7 +458,7 @@ class StackPlaceLogicTest(unittest.TestCase):
         protocol.disconnect.assert_not_called()
         protocol.connect.assert_not_called()
         flow.step(self.candidate(color=3))
-        self.assertEqual(struct.unpack('<H', self.frames(protocol)[-1][6:8])[0], 3)
+        self.assertEqual(self.payload(self.frames(protocol)[-1])[1:4], (2, 0x41, 3))
 
     def test_wait_done_stream_does_not_restart_timeout(self):
         flow, protocol = self.flow(extra=('--timeout', '1'))
@@ -545,7 +515,7 @@ class StackPlaceLogicTest(unittest.TestCase):
     def test_io_errors_during_write_close_and_reconnect_do_not_crash(self):
         flow, protocol = self.flow()
         flow.clock = Mock(return_value=0.)
-        protocol.rawdata_send = Mock(side_effect=OSError('USB unplugged'))
+        protocol.vision_obs_send = Mock(side_effect=OSError('USB unplugged'))
         protocol.disconnect = Mock(side_effect=OSError('close failed'))
         protocol.connect = Mock(side_effect=OSError('port not present'))
         flow.step(self.candidate())

@@ -173,7 +173,39 @@ def decode_node_coord(frame, rx_time_ns=0):
     return NodeCoord(node, total, x, y, yaw, flags, rx_time_ns=rx_time_ns)
 
 
-class STM32Protocol(RingShiftProtocolMixin):
+class VisionObservationMixin:
+    """组装每帧视觉观测字段，供串口和 ROS 串口桥复用。"""
+
+    frame_seq = 0
+    frame_size = (0, 0)
+
+    def begin_vision_frame(self, size, sequence=None):
+        self.frame_size = size
+        self.frame_seq = (self.frame_seq + 1 if sequence is None else sequence) & 0xFF
+
+    def observe(self, station, job, target_type, label, xy=None, yaw_deg=0.0, *,
+                box=None, matches=1, roi=None):
+        flags = int(xy is not None)
+        left, top, width, height = roi or (0, 0, *self.frame_size)
+        if box is not None and len(box) == 4 and width and height:
+            x1, y1, x2, y2 = box
+            if x1 <= left or y1 <= top or x2 >= left + width - 1 or y2 >= top + height - 1:
+                flags |= 0x02
+        if matches > 1:
+            flags |= 0x04
+        if xy is None:
+            x, y, yaw = 0, 0, 0
+        else:
+            x, y = (max(-32768, min(32767, round(value))) for value in xy)
+            yaw = round(yaw_deg * 100)
+        return self.vision_obs_send(self.frame_seq, job, target_type, flags, label, x, y, yaw, station)
+
+    def observe_ring(self, station, job, ring, xy, yaw_deg, rois):
+        box = next((roi['box'] for roi in rois if roi['label'] == str(ring)), None)
+        return self.observe(station, job, 2, ring, xy, yaw_deg, box=box)
+
+
+class STM32Protocol(VisionObservationMixin, RingShiftProtocolMixin):
     """STM32底盘串口通信"""
 
     # 帧标识
@@ -598,13 +630,14 @@ class STM32Protocol(RingShiftProtocolMixin):
         return self._send_frame(self.CMD_RAWDATA, struct.pack('<hhHf', x, y, slot, yaw_angle))
 
     def vision_obs_send(self, seq, job, target_type, flags, label, x_mm, y_mm, yaw_cdeg=0, station=0):
-        """0x35，16字节：视觉目标观测 + 上位机当前状态 (seq, job, type/flags, label, x_mm, y_mm, yaw_cdeg, station, 0)。"""
+        """0x35，16字节。label 为车上槽号、地面环号或转盘圆心的 0。"""
         fields = (seq, job, target_type, flags, label, x_mm, y_mm, yaw_cdeg, station)
         if any(type(value) is not int for value in fields):
             return False
         if not (0 <= seq <= 255 and 0 <= job <= 3 and 0 <= station <= 5 and 0 <= flags <= 7):
             return False
-        labels = {1: range(1, 7), 2: range(1, 4), 3: range(1, 7), 4: range(1, 7), 6: (0,)}
+        target_ids = range(1, 4)
+        labels = {1: target_ids, 2: target_ids, 3: target_ids, 4: target_ids, 6: (0,)}
         if label not in labels.get(target_type, ()):
             return False
         if not flags & 1:

@@ -162,14 +162,24 @@ class SerialProtocolFrameTest(unittest.TestCase):
                                                           yaw_cdeg=bad_yaw, station=1))
         protocol._serial.write.assert_not_called()
 
+    def test_vision_obs_rejects_out_of_range_target_labels(self):
+        protocol = self.protocol()
+        for target_type, invalid_labels in ((1, (0, 4, 5, 6)), (2, (0, 4)),
+                                             (3, (0, 4, 5, 6)), (4, (0, 4, 5, 6)),
+                                             (6, (1, 2, 3))):
+            for label in invalid_labels:
+                with self.subTest(target_type=target_type, label=label):
+                    self.assertFalse(protocol.vision_obs_send(1, 1, target_type, 0, label, 0, 0))
+        protocol._serial.write.assert_not_called()
+
     def test_bridge_sends_invisible_observation_with_target_label_and_zero_coordinates(self):
         protocol = self.protocol()
         protocol._serial.write.side_effect = len
         protocol.ring_shift_channel.block_visual = True
         node = SimpleNamespace(stm32=protocol, get_logger=Mock(return_value=Mock()))
-        SerialBridgeNode.cmd_callback(node, SimpleNamespace(data='VISION_OBS 42 1 1 2 4 100 -50 120 1'))
+        SerialBridgeNode.cmd_callback(node, SimpleNamespace(data='VISION_OBS 42 1 1 2 3 100 -50 120 1'))
         frame = self.frame(protocol, 16, 0x35)
-        self.assertEqual(struct.unpack('<BBBBhhhBB', frame[2:-2]), (42, 1, 0x12, 4, 0, 0, 0, 1, 0))
+        self.assertEqual(struct.unpack('<BBBBhhhBB', frame[2:-2]), (42, 1, 0x12, 3, 0, 0, 0, 1, 0))
         protocol._serial.write.reset_mock()
         SerialBridgeNode.cmd_callback(node, SimpleNamespace(data='RING_SHIFT 0 -260 6 1'))
         protocol._serial.write.assert_not_called()

@@ -4,10 +4,11 @@ import contextlib
 import io
 from pathlib import Path
 import sys
+import struct
 from tempfile import TemporaryDirectory
 import threading
 import unittest
-from unittest.mock import Mock, call, patch
+from unittest.mock import Mock, patch
 
 import numpy as np
 
@@ -25,8 +26,8 @@ class TurntableFeedbackTests(unittest.TestCase):
         self.addCleanup(redirect.__exit__, None, None, None)
         self.protocol = STM32Protocol()
         self.protocol._connected = True
-        self.protocol._serial = Mock(is_open=True)
-        args = turntable.parse_args(['--seq', '421+123', '--no-ros'])
+        self.protocol._serial = Mock(is_open=True, write=Mock(side_effect=len))
+        args = turntable.parse_args(['--seq', '421+312', '--no-ros'])
         with patch.object(turntable, 'YoloDetector'), patch.object(
                 turntable, 'open_camera', side_effect=AssertionError('不能打开相机')):
             self.flow = turntable.MergeTurntableLoop(args, protocol=self.protocol)
@@ -47,13 +48,18 @@ class TurntableFeedbackTests(unittest.TestCase):
                 for color, dx, dy in [(4, 10, 0), (2, 0, 10), (1, -10, 0)]]
 
     def arm_current_target(self):
-        if self.flow.phase == turntable.PHASE_TUNE:
-            for _ in range(self.flow.stable_frames_required):
-                self.flow.step_frame(self.frame)
         self.assertEqual(self.flow.phase, turntable.PHASE_CRANE)
         self.assertFalse(self.flow._awaiting_grab_feedback)
         self.flow.step_frame(self.frame)
+        self.assertFalse(self.flow._awaiting_grab_feedback)
+        self.flow.step_frame(self.frame)
         self.assertTrue(self.flow._awaiting_grab_feedback)
+
+    def observations(self, protocol=None):
+        protocol = self.protocol if protocol is None else protocol
+        frames = [entry.args[0] for entry in protocol._serial.write.call_args_list]
+        self.assertTrue(all(frame[1] == 0x35 and len(frame) == 16 for frame in frames))
+        return [struct.unpack('<BBBBhhhBB', frame[2:-2]) for frame in frames]
 
     def receive(self, when, copies=1):
         chunks = iter(bytes([value]) for value in STM32Protocol.RESP_CRANE_DONE * copies)
@@ -71,19 +77,15 @@ class TurntableFeedbackTests(unittest.TestCase):
             self.protocol._rx_loop()
 
     def test_three_wire_feedbacks_advance_the_three_colors_in_order(self):
-        with patch.object(self.protocol, 'rawdata_send', return_value=True) as send:
+        for index, next_color in enumerate((2, 1, 1)):
             self.arm_current_target()
-            self.receive(100.)
-            self.assertEqual((self.flow.done_count, self.flow._cur_target_color), (1, 2))
+            self.receive(100. + index * 4)
+            self.assertEqual((self.flow.done_count, self.flow._cur_target_color), (index + 1, next_color))
             self.assertFalse(self.protocol.is_crane_done)
-            self.arm_current_target()
-            self.receive(104.)
-            self.assertEqual((self.flow.done_count, self.flow._cur_target_color), (2, 1))
-            self.arm_current_target()
-            self.receive(108.)
-            self.assertTrue(self.flow.step_frame(self.frame))
-            self.assertEqual(send.call_args_list,
-                             [call(12, -50, 0)] * 3 + [call(22, -50, 1), call(12, -40, 2), call(2, -50, 3)])
+        self.assertTrue(self.flow.step_frame(self.frame))
+        visible = [(job, label, x, y) for _, job, flags, label, x, y, _, _, _ in self.observations()
+                   if flags >> 4 == 1 and flags & 1]
+        self.assertEqual(visible, [(1, 3, 22, -50), (2, 1, 12, -40), (3, 2, 2, -50)])
         self.assertEqual(self.flow.phase, turntable.PHASE_DONE)
         self.assertEqual(self.output.getvalue().count('🤏 抓取完成'), 3)
 
@@ -94,7 +96,7 @@ class TurntableFeedbackTests(unittest.TestCase):
         for _ in range(5):
             self.protocol.is_crane_done = True
             self.assertTrue(self.flow.step_frame(self.frame))
-            self.flow._on_crane_done(None)
+            self.flow._on_crane_done()
         self.receive(120., copies=3)
         self.assertEqual((self.flow.done_count, self.flow.grab_count), (3, 3))
         self.assertEqual(self.output.getvalue().count('🤏 抓取完成'), 3)
@@ -107,90 +109,60 @@ class TurntableFeedbackTests(unittest.TestCase):
         self.flow.step_frame(self.frame)
         self.receive(104.)
         self.assertEqual(self.flow.done_count, 0)
-        self.assertEqual(self.flow.phase, turntable.PHASE_TUNE)
+        self.assertEqual(self.flow.phase, turntable.PHASE_CRANE)
 
-    def test_streams_moving_target_on_first_frame_and_each_visible_frame(self):
-        self.arm_current_target()
-        other = dict(color_id=2, cy=300, box=(90, 280, 110, 320))
-        first = dict(color_id=4, cy=150, box=(80, 130, 120, 170))
-        moved = dict(color_id=4, cy=180, box=(110, 160, 150, 200))
-        self.flow.args.smooth_alpha = 1.0
+    def test_streams_filtered_moving_target_and_reports_a_missing_frame(self):
         self.flow.detector.detect_all.side_effect = [
-            [first, other], [moved, other], [other], [first, other],
-        ]
-        self.flow.detector.box_width_to_mm.side_effect = [
-            (40., -80., 200.), (65., -70., 200.), (40., -80., 200.),
-        ]
-        with patch.object(self.protocol, 'rawdata_send', return_value=True) as send:
+            self.materials_around(x, 130)[:1] for x in (60, 70, 80)
+        ] + [[], self.materials_around(95, 130)[:1]]
+        for _ in range(5):
             self.flow.step_frame(self.frame)
-            send.assert_called_once_with(40, -80, 1)
-            self.assertEqual(self.flow.done_count, 0)
-            self.flow.step_frame(self.frame)
-            send.assert_called_with(65, -70, 1)
-            self.flow.step_frame(self.frame)
-            self.assertEqual(send.call_count, 2)
-            self.flow.step_frame(self.frame)
-            send.assert_called_with(40, -80, 1)
-            self.assertEqual(send.call_count, 3)
+        first, confirmed, moved, missed, recovered = self.observations()
+        self.assertEqual(first[1:8], (1, 0x10, 3, 0, 0, 0, 1))
+        self.assertEqual(confirmed[1:8], (1, 0x11, 3, 80, 130, 0, 1))
+        self.assertTrue(80 < moved[4] < 90)
+        self.assertEqual(missed[1:8], (1, 0x10, 3, 0, 0, 0, 1))
+        self.assertTrue(recovered[2] & 1)
 
     def test_single_color_mode_does_not_send_another_colors_coordinates(self):
         args = turntable.parse_args(['--color', '3', '--no-ros'])
-        protocol = Mock(is_connected=True, is_crane_done=False)
-        protocol.rawdata_send.return_value = True
-        flow = turntable.MergeTurntableLoop(args, protocol=protocol,
-                                            detector=self.flow.detector)
-        self.addCleanup(flow.close)
-        flow._start_color_grab()
-        flow.detector.detect_all.side_effect = None
-        flow.detector.detect_all.return_value = [dict(
+        self.flow = turntable.MergeTurntableLoop(args, protocol=self.protocol,
+                                                 detector=self.flow.detector)
+        self.flow.detector.detect_all.return_value = [dict(
             color_id=1, cy=200, box=(80, 130, 120, 170))]
-        flow.step_frame(self.frame)
-        protocol.rawdata_send.assert_not_called()
-        flow.detector.detect_all.return_value.append(dict(
+        self.flow.step_frame(self.frame)
+        self.flow.detector.detect_all.return_value.append(dict(
             color_id=3, cy=150, box=(80, 130, 120, 170)))
-        flow.step_frame(self.frame)
-        protocol.rawdata_send.assert_called_once_with(80, 130, 1)
+        self.flow.step_frame(self.frame)
+        self.flow.step_frame(self.frame)
+        self.assertEqual([entry[2:6] for entry in self.observations()],
+                         [(0x10, 1, 0, 0), (0x10, 1, 0, 0), (0x11, 1, 80, 130)])
+
+    def test_unmapped_order_colors_use_free_slots(self):
+        args = turntable.parse_args(['--order', '1 5 6', '--no-ros'])
+        flow = turntable.MergeTurntableLoop(args, protocol=self.protocol, detector=self.flow.detector)
+        self.addCleanup(flow.close)
+        self.assertEqual([flow.color_to_ring[color] for color in args.order], [3, 1, 2])
 
     def test_failed_coordinate_write_does_not_arm_completion(self):
-        self.flow._start_color_grab()
-        with patch.object(self.protocol, 'rawdata_send', return_value=False):
+        with patch.object(self.protocol, 'vision_obs_send', return_value=False):
+            self.flow.step_frame(self.frame)
             self.flow.step_frame(self.frame)
         self.receive(100.)
         self.assertEqual(self.flow.done_count, 0)
+        self.assertFalse(self.flow._awaiting_grab_feedback)
 
-    def test_alignment_targets_switch_from_one_to_two_to_three(self):
-        mats = [dict(color_id=color, cy=y, box=(x, y, x + 10, y + 10))
-                for color, x, y in [(4, 10, 20), (2, 50, 20), (1, 20, 50)]]
-        self.flow.detector.detect_all.side_effect = [mats[:1]] * 4 + [mats[:2]] * 4 + [mats]
-        with patch.object(self.protocol, 'rawdata_send', return_value=True) as send:
-            for _ in range(9):
-                self.flow.step_frame(self.frame)
-                self.flow.draw(self.frame)
-                self.assertEqual(self.flow.phase, turntable.PHASE_TUNE)
-            self.assertEqual(send.call_args_list,
-                             [call(10, 20, 0)] * 4 + [call(30, 20, 0)] * 4 + [call(30, 30, 0)])
-            self.assertEqual(self.flow.detector.detect_all.call_count, 9)
-            self.assertFalse(self.flow._awaiting_grab_feedback)
-
-    def test_alignment_requires_three_stable_triplet_frames_and_ignores_early_feedback(self):
-        self.flow.max_size_mm = 3.0
-        first = self.materials_around(40, -80)
+    def test_circle_requires_stable_triplet_and_uses_the_material_frame_number(self):
+        triplet = self.materials_around(40, 130)
         self.flow.detector.detect_all.side_effect = [
-            first, first, first[:2], first, first,
-            self.materials_around(60, -80), self.materials_around(62, -80),
-            self.materials_around(64, -80), self.materials_around(65, -80),
+            triplet, triplet, triplet[:2], triplet, triplet, triplet,
         ]
-        self.assertEqual(self.flow.stable_frames_required, 3)
-        with patch.object(self.protocol, 'rawdata_send', return_value=True) as send:
-            for _ in range(8):
-                self.flow.step_frame(self.frame)
-                self.assertEqual(self.flow.phase, turntable.PHASE_TUNE)
-            self.receive(100.)
-            self.flow.step_frame(self.frame)
-            self.assertEqual(self.flow.phase, turntable.PHASE_CRANE)
-            self.assertTrue(all(args[0][2] == 0 for args in send.call_args_list))
-            self.receive(104.)
-            self.assertEqual(self.flow.done_count, 0)
+        for frame_seq in range(253, 259):
+            self.flow.step_frame(self.frame, frame_seq)
+        observations = self.observations()
+        self.assertEqual(len(observations), 7)
+        self.assertEqual(observations[-2][:4], (2, 1, 0x11, 3))
+        self.assertEqual(observations[-1], (2, 1, 0x61, 0, 40, 130, 0, 1, 0))
 
     def test_alignment_reads_maxsize_from_runtime_config(self):
         with TemporaryDirectory() as temp:
