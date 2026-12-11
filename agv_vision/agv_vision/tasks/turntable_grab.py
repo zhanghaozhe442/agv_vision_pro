@@ -497,7 +497,7 @@ class MergeTurntableLoop:
             tried = []
 
             def _try_open(port):
-                proto = STM32Protocol(port=port, baud=115200, vision_heartbeat=True)
+                proto = STM32Protocol(port=port, baud=115200, write_timeout=0.1)
                 if proto.connect():
                     return proto
                 return None
@@ -528,7 +528,7 @@ class MergeTurntableLoop:
                 if self.stm32 is None:
                     self.port = args.port or (devs[0] if devs else '')
                     self.stm32 = STM32Protocol(
-                        port=self.port or '/dev/ttyUSB0', baud=115200, vision_heartbeat=True)
+                        port=self.port or '/dev/ttyUSB0', baud=115200, write_timeout=0.1)
                     if devs:
                         print(f'❌ 无法打开串口: {", ".join(devs)}')
                     print('⚠️  未连接串口 (自动模式可用 c 键模拟 crane_done 调试)')
@@ -558,7 +558,7 @@ class MergeTurntableLoop:
         self._bind_serial_callbacks()
 
     def _bind_serial_callbacks(self):
-        # 每收到一帧下位机数据都记录 (终端 + ROS 话题), 含未知数据
+        # 将下位机回包发布到 ROS 话题，并处理抓取完成事件。
         self.stm32.on_rx_data = self._on_rx_data
 
     def step_frame(self, frame, frame_seq=None):
@@ -575,10 +575,9 @@ class MergeTurntableLoop:
             return self.phase == PHASE_DONE and self.done_count == self.total_count
 
     def _on_rx_data(self, name, raw):
-        """收到一帧串口数据 -> 打印并发布到 ROS 话题"""
+        """收到一帧串口数据后发布到 ROS 话题。"""
         hexs = ' '.join(f'{b:02X}' for b in raw)
         text = f'{RX_LABELS.get(name, name)} [{hexs}]'
-        print(f'📥 {text}')
         self._pub_rx(text)
         if name == 'crane_done':
             self._on_crane_done_rx()
@@ -739,17 +738,18 @@ class MergeTurntableLoop:
         slot = self.color_to_ring.get(color, job)
         box = (best or (mats[0] if mats else {})).get('box')
         xy = self.last_mm[:2] if self.last_mm is not None else None
-        sent = self.stm32.observe(1, job, 1, slot, xy=xy, box=box, matches=len(mats))
+        sent = self.stm32.observe(1, job, 1, slot, xy=xy, box=box, matches=len(mats),
+                                  depth_mm=self.last_mm[2] if self.last_mm is not None else None)
         if sent and xy is not None:
             self.send_count += 1
             self._awaiting_grab_feedback = True
         self._pub_tx('VISION_OBS(0x35)', f'job={job} slot={slot} color={color} xy={xy}', sent)
 
         points = self._turntable_points()
-        center = self._alignment_center(points) if len(points) == 3 else None
-        center = self._center_filter.update(center[:2] if center is not None else None)
+        center_xyz = self._alignment_center(points) if len(points) == 3 else None
+        center = self._center_filter.update(center_xyz[:2] if center_xyz is not None else None)
         if center is not None:
-            self.stm32.observe(1, job, 6, 0, xy=center)
+            self.stm32.observe(1, job, 6, 0, xy=center, depth_mm=center_xyz[2])
         return self.last_mm
 
     def _turntable_points(self):

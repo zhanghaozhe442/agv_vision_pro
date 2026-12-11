@@ -141,7 +141,7 @@ def connect_serial(port):
     tried = []
     if port:
         tried.append(port)
-        proto = STM32Protocol(port=port, baud=115200, vision_heartbeat=True)
+        proto = STM32Protocol(port=port, baud=115200, write_timeout=0.1)
         if proto.connect():
             print(f'✅ 串口已连接: {port}')
             return proto
@@ -153,13 +153,13 @@ def connect_serial(port):
     for dev in devs:
         if dev in tried:
             continue
-        proto = STM32Protocol(port=dev, baud=115200, vision_heartbeat=True)
+        proto = STM32Protocol(port=dev, baud=115200, write_timeout=0.1)
         if proto.connect():
             print(f'✅ 串口自动搜索成功: {dev}')
             return proto
 
     fallback = port or (devs[0] if devs else '/dev/ttyUSB0')
-    proto = STM32Protocol(port=fallback, baud=115200, vision_heartbeat=True)
+    proto = STM32Protocol(port=fallback, baud=115200, write_timeout=0.1)
     print(f'⚠️  未连接串口 ({fallback}), 可用 c/空格 键模拟 crane_done')
     return proto
 
@@ -343,6 +343,7 @@ class RingPlaceTest:
     def _detect_slots(self, result, frame=None):
         tracked = self.identity.process(frame, result)
         slot_mm = {}
+        self._slot_depths = {}
         # 槽位像素位置 + 印刷数字识别出的实际环号。
         self._slot_labels = list(self.identity.labels)
         self._slot_tracking_status = self.identity.status
@@ -355,6 +356,7 @@ class RingPlaceTest:
             )
             if mm is not None:
                 slot_mm[t['slot_id']] = (mm[0], mm[1])
+                self._slot_depths[t['slot_id']] = mm[2]
         return slot_mm
 
     def _consume_place_done(self):
@@ -375,8 +377,10 @@ class RingPlaceTest:
         yaw = self.yaw_filter.update(result)
         self.last_mm = target
         self._reason = f'ring{self.target_ring} 0x35 observation={target}'
-        sent = self.stm32.observe_ring(4, self.ring_idx + 1, self.target_ring,
-                                       target, yaw, self.identity.rois)
+        sent = self.stm32.observe_ring(
+            4, self.ring_idx + 1, self.target_ring, target, yaw, self.identity.rois,
+            depth_mm=getattr(self, '_slot_depths', {}).get(self.target_ring),
+            reference_px=(self.detector.center_x, self.detector.center_y))
         if sent and target is not None:
             self.cc_count += 1
             self._ros_log(f'TX 0x35 job={self.ring_idx + 1} ring={self.target_ring} xy={target} yaw={yaw:.2f}')

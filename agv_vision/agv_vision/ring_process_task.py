@@ -46,12 +46,14 @@ class RingProcessTask(legacy.RingPlaceGrabTest):
         self._slot_tracking_status=self.identity.status
         self._slot_px={item['slot_id']:(int(round(item['cx'])),int(round(item['cy']))) for item in tracked}
         slots={}
+        self._slot_depths = {}
         for item in tracked:
             xyz=self.converter.ring_offset_to_mm(item['cx']-self.detector.center_x,
                     item['cy']-self.detector.center_y, result.get('min_radius', self.args.min_radius),
                     reference_px=(self.detector.center_x, self.detector.center_y))
             if xyz is not None and np.isfinite(xyz[:2]).all():
                 slots[item['slot_id']]=(xyz[0],xyz[1])
+                self._slot_depths[item['slot_id']] = xyz[2]
         return slots
 
     def draw(self,frame,result=None,slot_mm=None):
@@ -193,7 +195,7 @@ def main(argv=None):
         def write(self,data): self.frames.append(bytes(data).hex(' ')); self.count+=1; return len(data)
         def flush(self): pass
         def close(self): self.is_open=False
-    protocol=STM32Protocol(port=cli.serial_port or '/preview', vision_heartbeat=bool(cli.serial_port))
+    protocol=STM32Protocol(port=cli.serial_port or '/preview', write_timeout=0.1)
     capture=None
     if cli.serial_port:
         if not protocol.connect():

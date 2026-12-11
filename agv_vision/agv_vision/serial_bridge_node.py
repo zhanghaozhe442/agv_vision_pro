@@ -60,7 +60,7 @@ class SerialBridgeNode(ImuSerialMixin, Node):
         auto_conn = self.get_parameter('auto_connect').value
 
         # 串口协议
-        self.stm32 = STM32Protocol(port=port, baud=baud, vision_heartbeat=True)
+        self.stm32 = STM32Protocol(port=port, baud=baud, write_timeout=0.1)
 
         # 设置回调
         self.stm32.on_car_reached = self._on_car_reached
@@ -307,19 +307,11 @@ class SerialBridgeNode(ImuSerialMixin, Node):
         self.pub_status.publish(status)
 
     def _on_rx_data(self, name, raw):
-        """打印并转发下位机回传的原始串口字节（含未识别帧）。"""
-        hex_str = ' '.join(f'{b:02X}' for b in raw)
-        if name == 'unknown':
-            self.get_logger().warn(f'[串口RX 未识别] len={len(raw)} hex={hex_str}')
-        elif name == 'nav_ack' and raw[3] == 2:
-            self.get_logger().warn(f'[0x2A] 路径 {raw[2]} 被拒绝，原因={raw[6]}')
-        else:
-            self.get_logger().info(f'[串口RX] {name}: {hex_str}')
+        """将下位机回传的原始串口字节发布到 ROS 话题。"""
         pub_rx = getattr(self, 'pub_rx', None)
         if pub_rx is not None:
-            msg = String()
-            msg.data = f'{name}:{hex_str}'
-            pub_rx.publish(msg)
+            hex_str = ' '.join(f'{b:02X}' for b in raw)
+            pub_rx.publish(String(data=f'{name}:{hex_str}'))
 
     def _publish_mcu_ready(self):
         # 状态展示独立于启动门槛：关闭心跳门槛不代表下位机READY。
@@ -410,10 +402,10 @@ class SerialBridgeNode(ImuSerialMixin, Node):
                                        link_session=self.stm32.ring_shift_session)
         self.pub_screen_start.publish(String(data=json.dumps(payload)))
         self._publish_start_status()
-        messages = {'manual': '[手动启动] 放行请求已发布',
-                    'force': '[强制启动] 放行事件已发布',
-                    'screen': '[RX 0x45] 屏幕启动按钮: 45 FF FF 45'}
-        self.get_logger().info(messages[source])
+        if source == 'manual':
+            self.get_logger().info('[手动启动] 放行请求已发布')
+        elif source == 'force':
+            self.get_logger().info('[强制启动] 放行事件已发布')
 
     def _on_mcu_heartbeat(self, heartbeat):
         payload = asdict(heartbeat)
@@ -435,21 +427,18 @@ class SerialBridgeNode(ImuSerialMixin, Node):
 
     def _on_car_reached(self):
         """车体移动到位回调"""
-        self.get_logger().info('车体移动到位!')
         msg = Bool()
         msg.data = True
         self.pub_car_reached.publish(msg)
 
     def _on_rotate_reached(self):
         """车体旋转到位回调"""
-        self.get_logger().info('车体旋转到位!')
         msg = Bool()
         msg.data = True
         self.pub_rotate_reached.publish(msg)
 
     def _on_crane_done(self):
         """塔吊抓取/放置完毕回调"""
-        self.get_logger().info('塔吊动作完毕!')
         msg = Bool()
         msg.data = True
         self.pub_crane_done.publish(msg)

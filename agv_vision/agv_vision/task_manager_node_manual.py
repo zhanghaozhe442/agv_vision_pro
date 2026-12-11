@@ -169,6 +169,7 @@ class BridgeProtocol(VisionObservationMixin):
         self.node = node
         self.is_crane_done = False
         self.on_rx_data = None
+        self.preview_observations = []
 
     @property
     def is_connected(self):
@@ -187,6 +188,11 @@ class BridgeProtocol(VisionObservationMixin):
             return False
         self.node.pub_serial_cmd.publish(String(data=command))
         return True
+
+    def _send_vision_observation(self, payload, depth_mm, reference_px):
+        queued = super()._send_vision_observation(payload, depth_mm, reference_px)
+        self.preview_observations.append((payload, depth_mm, reference_px, queued))
+        return queued
 
     def vision_obs_send(self, seq, job, target_type, flags, label, x, y, yaw, station):
         return self._send(
@@ -209,57 +215,55 @@ class FlowLog:
 
 
 class StagePreview:
-    """记录步骤实际使用的检测结果，复用原测试脚本绘图，不重复更新环位跟踪。"""
+    """Display the current frame's quantized 0x35 observations."""
 
-    def __init__(self, stage, flow):
-        self.stage, self.flow = stage, flow
-        self.results = {}
-        self.drawing = False
-        if stage in ('process', 'repository'):
-            self._record(flow.detector, 'process_frame', 'rings')
-            self._record(flow, '_detect_slots', 'slots')
-        else:
-            self._record(flow.detector, 'detect_all', 'materials')
+    TARGET_NAMES = {
+        1: 'TURNTABLE MATERIAL', 2: 'GROUND RING', 3: 'GROUND MATERIAL',
+        4: 'STACK BASE', 6: 'TURNTABLE CENTER',
+    }
 
-    def _record(self, owner, method_name, key):
-        method = getattr(owner, method_name)
-
-        def record(*args, **kwargs):
-            if self.drawing and key in self.results:
-                return self.results[key]
-            result = method(*args, **kwargs)
-            self.results[key] = result
-            return result
-
-        setattr(owner, method_name, record)
+    def __init__(self, flow, protocol):
+        self.flow = flow
+        self.protocol = protocol
 
     def step_frame(self, frame, frame_seq=None):
-        self.results.clear()
+        self.protocol.preview_observations.clear()
         return self.flow.step_frame(frame, frame_seq=frame_seq)
 
     def draw(self, frame):
-        flow = self.flow
-        self.drawing = True
-        try:
-            if self.stage == 'turntable':
-                return flow.draw(frame)
-            if self.stage in ('process', 'repository'):
-                return flow.draw(frame, self.results.get('rings', {'detected': False}),
-                                 self.results.get('slots', {}))
-            display = frame.copy()
-            if flow.args.roi:
-                x, y, w, h = flow.args.roi
-                cv2.rectangle(display, (x, y), (x + w, y + h), (0, 200, 200), 1)
-            flow.detector.draw_overlay(display, self.results.get('materials', []),
-                                       target_color_id=flow.detection_color)
-            cv2.putText(display, f'{flow.phase} ring={flow.target_ring} '
-                        f'color={flow.color} slot={flow.slot}', (10, 22),
-                        cv2.FONT_HERSHEY_SIMPLEX, 0.55, (0, 200, 255), 2)
-            cv2.putText(display, flow.reason, (10, 48),
-                        cv2.FONT_HERSHEY_SIMPLEX, 0.45, (0, 200, 255), 1)
-            return display
-        finally:
-            self.drawing = False
+        display = frame.copy()
+        scale = max(0.45, min(0.85, display.shape[1] / 1800))
+        observations = self.protocol.preview_observations
+        if not observations:
+            self._draw_text(display, '0x35  WAITING FOR TARGET OBSERVATION', 24,
+                            scale, (0, 220, 255))
+        for row, (payload, depth, reference, queued) in enumerate(observations):
+            seq, job, target_type, flags, label, x, y, yaw, _ = payload
+            name = self.TARGET_NAMES.get(target_type, f'TYPE {target_type}')
+            status = 'ROS QUEUED' if queued else 'NOT QUEUED'
+            text = f'{name}  job={job} label={label} seq={seq}  '
+            if flags & 1:
+                color = (255, 0, 255) if target_type != 6 else (255, 230, 60)
+                text += f'FILTERED ({x}, {y}) mm  yaw={yaw / 100:.2f} deg'
+                pixel = self.flow.converter.project_target(x, y, depth, reference)
+                if pixel is not None:
+                    u, v = pixel
+                    if 0 <= u < display.shape[1] and 0 <= v < display.shape[0]:
+                        cv2.drawMarker(display, pixel, (0, 0, 0), cv2.MARKER_CROSS, 24, 5)
+                        cv2.drawMarker(display, pixel, color, cv2.MARKER_CROSS, 24, 2)
+            else:
+                color = (0, 220, 255)
+                text += 'NOT VISIBLE / CONFIRMING'
+            self._draw_text(display, f'{text}  [{status}]', 24 + 30 * row, scale, color)
+        return display
+
+    @staticmethod
+    def _draw_text(frame, text, y, scale, color):
+        text_width = cv2.getTextSize(text, cv2.FONT_HERSHEY_SIMPLEX, scale, 1)[0][0]
+        scale *= min(1.0, (frame.shape[1] - 16) / max(text_width, 1))
+        for ink, thickness in (((0, 0, 0), 4), (color, 2)):
+            cv2.putText(frame, text, (8, y), cv2.FONT_HERSHEY_SIMPLEX,
+                        scale, ink, thickness, cv2.LINE_AA)
 
 
 class KeyboardListener:
@@ -313,6 +317,10 @@ class KeyboardListener:
 
         try:
             self._fd = stream.fileno()
+            if os.tcgetpgrp(self._fd) != os.getpgrp():
+                if self.logger:
+                    self.logger.info('后台启动，使用 /task/manual_arrive 确认到位')
+                return
             self._old_settings = termios.tcgetattr(self._fd)
             # 使用 cbreak 模式：单个按键直接响应，同时保留 Ctrl+C 信号
             tty.setcbreak(self._fd)
@@ -1011,7 +1019,7 @@ class TaskManagerNodeManual(HeartbeatTaskMixin, Node):
             raise ValueError('未知区域任务: ' + stage)
 
         self.stage = stage
-        self._stage_preview = StagePreview(stage, self.flow)
+        self._stage_preview = StagePreview(self.flow, self.protocol)
         self.state = f'b{self.current_batch}_{stage}'
         self._consumed_frame = self._frame_number
         self.get_logger().info(f'===== 批次 {self.current_batch} 开始作业: {stage} '
@@ -1258,6 +1266,10 @@ class TaskManagerNodeManual(HeartbeatTaskMixin, Node):
 
     def _refresh_preview(self):
         """等待导航、串口或相机时也刷新画面和状态，窗口按键只确认导航到位。"""
+        now = time.monotonic()
+        if now - getattr(self, '_last_preview_at', float('-inf')) < 0.1:
+            return
+        self._last_preview_at = now
         frame = self._current_frame
         if (getattr(self, '_display_frame_number', -1) != self._frame_number
                 or getattr(self, '_display_state', None) != self.state):

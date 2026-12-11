@@ -109,6 +109,23 @@ class CoordConverter:
         undist = cv2.undistortPoints(pts, self.K, self.dist_coeffs, P=self.K)
         return float(undist[0, 0, 0]), float(undist[0, 0, 1])
 
+    def project_target(self, x_mm, y_mm, z_mm, reference_px=None):
+        """Return the original image pixel of a target at the measured depth."""
+        if z_mm is None or not math.isfinite(z_mm) or z_mm <= 0:
+            return None
+        x, y = x_mm / z_mm, y_mm / z_mm
+        if reference_px is not None:
+            u, v = self.undistort_point(*reference_px)
+            x += (u - self.cx) / self.fx
+            y += (v - self.cy) / self.fy
+        points, _ = cv2.projectPoints(
+            np.array([[[x, y, 1.0]]], dtype=np.float64),
+            np.zeros(3), np.zeros(3), self.K, self.dist_coeffs)
+        u, v = points[0, 0]
+        if math.isfinite(u) and math.isfinite(v):
+            return round(u), round(v)
+        return None
+
     def undistort_span(self, u1, v1, u2, v2):
         """
         去畸变线段长度: 将畸变图像上两个端点的像素距离矫正为理想针孔坐标下的距离

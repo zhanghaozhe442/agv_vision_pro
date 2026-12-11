@@ -358,7 +358,7 @@ class StackPlaceFlow:
         try:
             sent = self.protocol.observe(5, self.placement, 4, self.slot, xy=xy,
                                          yaw_deg=self.yaw_angle, box=box, matches=len(same_color),
-                                         roi=self.args.roi)
+                                         roi=self.args.roi, depth_mm=xyz[2] if xyz is not None else None)
         except OSError:
             sent = False
         if not sent:
@@ -514,12 +514,10 @@ def run(args):
             if args.dry_run:
                 protocol = DryRunProtocol()
             else:
-                protocol = STM32Protocol(port=args.port, baud=args.baud, vision_heartbeat=True)
+                protocol = STM32Protocol(port=args.port, baud=args.baud, write_timeout=0.1)
 
                 def on_serial_rx(name, raw):
                     raw_hex = bytes(raw).hex(' ')
-                    if name == 'crane_done':
-                        print('[RX 0x43] 收到码垛完成反馈 hex=%s' % raw_hex, flush=True)
                     if ros_pub is not None:
                         ros_pub.publish('RX %s hex=%s' % (name, raw_hex))
 

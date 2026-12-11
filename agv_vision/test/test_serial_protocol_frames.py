@@ -184,17 +184,22 @@ class SerialProtocolFrameTest(unittest.TestCase):
         SerialBridgeNode.cmd_callback(node, SimpleNamespace(data='RING_SHIFT 0 -260 6 1'))
         protocol._serial.write.assert_not_called()
 
-    def test_nav_rejection_does_not_block_the_following_arrival(self):
+    def test_bridge_forwards_rejection_and_arrival_without_logging(self):
         protocol = self.protocol()
+        node = SimpleNamespace(pub_rx=Mock(), get_logger=Mock())
+        protocol.on_rx_data = lambda name, raw: SerialBridgeNode._on_rx_data(node, name, raw)
         rejected = bytes.fromhex('39 2A 01 02 00 00 03 00 00 00 00 00 2A FF')
         protocol._parse_rx_buffer(bytearray(rejected + protocol.RESP_MOVE_DONE))
         self.assertEqual((protocol.last_nav_ack.event, protocol.last_nav_ack.reason), (2, 3))
         self.assertTrue(protocol.is_car_reached)
+        self.assertEqual([call.args[0].data for call in node.pub_rx.publish.call_args_list], [
+            'nav_ack:39 2A 01 02 00 00 03 00 00 00 00 00 2A FF',
+            'car_reached:39 FF FF 39',
+        ])
+        node.get_logger.assert_not_called()
 
-    def test_bridge_serial_loop_sends_vision_heartbeats_when_rx_is_idle(self):
+    def test_bridge_serial_loop_does_not_write_when_rx_is_idle(self):
         protocol = self.protocol()
-        protocol.vision_heartbeat = True
-        protocol._serial.write.side_effect = len
         protocol._rx_running = True
         readings = iter((0.05, 0.1, 0.15, 0.2, 0.3, 0.4))
         now = 0.0
@@ -209,8 +214,7 @@ class SerialProtocolFrameTest(unittest.TestCase):
         protocol._serial.read.side_effect = idle_read
         with patch.object(serial_protocol.time, 'monotonic', side_effect=lambda: now):
             protocol._rx_loop()
-        frames = [bytes(call.args[0]).hex() for call in protocol._serial.write.call_args_list]
-        self.assertEqual(frames, ['393800000000000038ff', '393801000000000039ff', '39380200000000003aff'])
+        protocol._serial.write.assert_not_called()
 
     def test_disconnected_protocol_does_not_write(self):
         protocol = self.protocol()

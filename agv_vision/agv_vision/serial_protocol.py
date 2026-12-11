@@ -184,7 +184,7 @@ class VisionObservationMixin:
         self.frame_seq = (self.frame_seq + 1 if sequence is None else sequence) & 0xFF
 
     def observe(self, station, job, target_type, label, xy=None, yaw_deg=0.0, *,
-                box=None, matches=1, roi=None):
+                box=None, matches=1, roi=None, depth_mm=None, reference_px=None):
         flags = int(xy is not None)
         left, top, width, height = roi or (0, 0, *self.frame_size)
         if box is not None and len(box) == 4 and width and height:
@@ -198,11 +198,17 @@ class VisionObservationMixin:
         else:
             x, y = (max(-32768, min(32767, round(value))) for value in xy)
             yaw = round(yaw_deg * 100)
-        return self.vision_obs_send(self.frame_seq, job, target_type, flags, label, x, y, yaw, station)
+        payload = (self.frame_seq, job, target_type, flags, label, x, y, yaw, station)
+        return self._send_vision_observation(payload, depth_mm, reference_px)
 
-    def observe_ring(self, station, job, ring, xy, yaw_deg, rois):
+    def _send_vision_observation(self, payload, depth_mm, reference_px):
+        return self.vision_obs_send(*payload)
+
+    def observe_ring(self, station, job, ring, xy, yaw_deg, rois, *,
+                     depth_mm=None, reference_px=None):
         box = next((roi['box'] for roi in rois if roi['label'] == str(ring)), None)
-        return self.observe(station, job, 2, ring, xy, yaw_deg, box=box)
+        return self.observe(station, job, 2, ring, xy, yaw_deg, box=box,
+                            depth_mm=depth_mm, reference_px=reference_px)
 
 
 class STM32Protocol(VisionObservationMixin, RingShiftProtocolMixin):
@@ -230,7 +236,6 @@ class STM32Protocol(VisionObservationMixin, RingShiftProtocolMixin):
     CMD_RAWDATA = 0x33
     CMD_VISION_OBS = 0x35
     CMD_NAV_PATH = 0x36
-    CMD_VISION_HEARTBEAT = 0x38
     CMD_CLEAR_GYRO = 0x51
     CMD_ROTATE = 0x61
     CMD_IMU_POSE = 0x66
@@ -255,16 +260,17 @@ class STM32Protocol(VisionObservationMixin, RingShiftProtocolMixin):
     RESP_CRANE_DONE = bytes([0x43, 0xFF, 0xFF, 0x43])
     RESP_SCREEN_START = bytes([0x45, 0xFF, 0xFF, 0x45])
 
-    def __init__(self, port='/dev/ttyUSB0', baud=115200, timeout=0.1, *, vision_heartbeat=False):
+    def __init__(self, port='/dev/ttyUSB0', baud=115200, timeout=0.1, *, write_timeout=None):
         """
         :param port: 串口设备路径
         :param baud: 波特率
         :param timeout: 读取超时(秒)
+        :param write_timeout: 写入超时(秒)，None 表示阻塞写入
         """
         self.port = port
         self.baud = baud
         self.timeout = timeout
-        self.vision_heartbeat = vision_heartbeat
+        self.write_timeout = write_timeout
 
         self._serial = None
         self._connected = False
@@ -311,8 +317,8 @@ class STM32Protocol(VisionObservationMixin, RingShiftProtocolMixin):
             self._serial = serial.Serial(
                 port=self.port,
                 baudrate=self.baud,
-                timeout=min(self.timeout, 0.1) if self.vision_heartbeat else self.timeout,
-                write_timeout=0.1 if self.vision_heartbeat else None,
+                timeout=self.timeout,
+                write_timeout=self.write_timeout,
                 bytesize=serial.EIGHTBITS,
                 parity=serial.PARITY_NONE,
                 stopbits=serial.STOPBITS_ONE,
@@ -474,16 +480,8 @@ class STM32Protocol(VisionObservationMixin, RingShiftProtocolMixin):
     def _rx_loop(self):
         """固定长度解析0x24/0x25(10B)与0x28/0x29/0x2A/0x2B(14B)；payload中的0xFF不是帧边界。"""
         buffer = bytearray()
-        sequence = 0
-        next_heartbeat = time.monotonic()
         while self._rx_running and self.is_connected:
             try:
-                now = time.monotonic()
-                if self.vision_heartbeat and now >= next_heartbeat:
-                    if not self._send_frame(self.CMD_VISION_HEARTBEAT, bytes([sequence]), require_full_write=True):
-                        break
-                    sequence = (sequence + 1) & 0xFF
-                    next_heartbeat = max(next_heartbeat + 0.2, now)
                 data = self._serial.read(1)
                 if not data:
                     partial_response = any(frame.startswith(bytes(buffer)) for frame in (

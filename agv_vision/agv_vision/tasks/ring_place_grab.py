@@ -217,7 +217,7 @@ def connect_serial(port):
     tried = []
     if port:
         tried.append(port)
-        proto = STM32Protocol(port=port, baud=115200, vision_heartbeat=True)
+        proto = STM32Protocol(port=port, baud=115200, write_timeout=0.1)
         if proto.connect():
             print(f'✅ 串口已连接: {port}')
             return proto
@@ -229,13 +229,13 @@ def connect_serial(port):
     for dev in devs:
         if dev in tried:
             continue
-        proto = STM32Protocol(port=dev, baud=115200, vision_heartbeat=True)
+        proto = STM32Protocol(port=dev, baud=115200, write_timeout=0.1)
         if proto.connect():
             print(f'✅ 串口自动搜索成功: {dev}')
             return proto
 
     fallback = port or (devs[0] if devs else '/dev/ttyUSB0')
-    proto = STM32Protocol(port=fallback, baud=115200, vision_heartbeat=True)
+    proto = STM32Protocol(port=fallback, baud=115200, write_timeout=0.1)
     print(f'⚠️  未连接串口 ({fallback}), 可用 c/空格 键模拟 crane_done')
     return proto
 
@@ -471,6 +471,7 @@ class RingPlaceGrabTest:
             tracked = self.slot_tracker.update(dets, frame=frame)
         self._slot_tracking_status = self.slot_tracker.status
         slot_mm = {}
+        self._slot_depths = {}
         # 槽位像素位置 + 实际代号 (x从左到右, 与 centers_3/centers_2 同序)
         self._slot_px = {}
         labels = {(t['cx'], t['cy']): str(t['slot_id']) for t in tracked}
@@ -486,6 +487,7 @@ class RingPlaceGrabTest:
             )
             if mm is not None:
                 slot_mm[t['slot_id']] = (mm[0], mm[1])
+                self._slot_depths[t['slot_id']] = mm[2]
         return slot_mm
 
     def _identify_covered_rings(self, frame, detections, result):
@@ -516,7 +518,10 @@ class RingPlaceGrabTest:
             rois = [{'label': str(self.target_ring), 'box': (x - radius, y - radius, x + radius, y + radius)}]
         else:
             rois = ()
-        sent = self.stm32.observe_ring(2, self.place_idx + 1, self.target_ring, target, yaw, rois)
+        sent = self.stm32.observe_ring(
+            2, self.place_idx + 1, self.target_ring, target, yaw, rois,
+            depth_mm=getattr(self, '_slot_depths', {}).get(self.target_ring),
+            reference_px=(self.detector.center_x, self.detector.center_y))
         if sent and target is not None:
             self.cc_count += 1
             self._ros_log(f'TX 0x35 job={self.place_idx + 1} ring={self.target_ring} xy={target} yaw={yaw:.2f}')
@@ -588,7 +593,8 @@ class RingPlaceGrabTest:
         xy = xyz[:2] if xyz is not None else None
         box = candidates[0].get('box') if candidates else None
         slot = self.grab_idx + 1
-        sent = self.stm32.observe(3, slot, 3, slot, xy=xy, box=box, matches=len(candidates))
+        sent = self.stm32.observe(3, slot, 3, slot, xy=xy, box=box,
+                                  matches=len(candidates), depth_mm=xyz[2] if xyz is not None else None)
         if xy is not None:
             self.last_mm = xy
             self._reason = f'color {color} 0x35 ({xy[0]:.1f},{xy[1]:.1f})mm'

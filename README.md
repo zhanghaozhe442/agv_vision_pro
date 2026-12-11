@@ -85,13 +85,7 @@ ros2 launch agv_vision vision_manual.launch.py \
   tested_model_path:=/实际模型/best.engine
 ```
 
-浏览器预览使用同一 ROS 图像源，可在另一个已加载工作空间的终端启动：
-
-```bash
-ros2 run agv_vision web_preview --port 8080
-```
-
-若视觉依赖在其他 Python 环境，可使用该解释器运行 `python3 -m agv_vision.web_preview --port 8080`。浏览器地址为 `http://设备IP:8080`，预览提供本轮手动启动按钮。备用导航到位确认：
+手动任务启动文件默认同时启动浏览器预览，地址为 `http://设备IP:8080`。作业画面以十字标出当前 `0x35` 观测的滤波目标，也可切换查看原始画面。可设置 `enable_web_preview:=false` 关闭网页预览。备用导航到位确认：
 
 ```bash
 ros2 topic pub --once /task/manual_arrive std_msgs/msg/Bool '{data: true}'

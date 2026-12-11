@@ -109,7 +109,7 @@ class CameraNode(Node):
             self._auto_sources = sources
         return self._auto_sources.get(role)
 
-    def _open_camera(self, index, size=None):
+    def _open_camera(self, index, size=None, *, buffer_count=1):
         """与已测脚本一致：Linux 使用 V4L2，先设 MJPEG 再设分辨率。"""
         if index is None:
             return None
@@ -121,7 +121,7 @@ class CameraNode(Node):
             cap.set(cv2.CAP_PROP_FRAME_WIDTH, width)
             cap.set(cv2.CAP_PROP_FRAME_HEIGHT, height)
             cap.set(cv2.CAP_PROP_FPS, self.fps)
-            cap.set(cv2.CAP_PROP_BUFFERSIZE, 1)
+            cap.set(cv2.CAP_PROP_BUFFERSIZE, buffer_count)
         return cap
 
     def _init_cameras(self):
@@ -203,7 +203,7 @@ class CameraNode(Node):
         if self.cap_main:
             self.cap_main.release()
         source = self._camera_source('main')
-        self.cap_main = self._open_camera(source, self.main_frame_size)
+        self.cap_main = self._open_camera(source, self.main_frame_size, buffer_count=4)
         self._main_frames = 0
         if self.cap_main and self.cap_main.isOpened():
             self.get_logger().info(f'主摄像头已打开: {source}，等待实际图像帧')
