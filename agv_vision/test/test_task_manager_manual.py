@@ -295,7 +295,6 @@ class TaskManagerManualTest(unittest.TestCase):
         n = self.node
         n._start_stage('turntable')
         self.assertEqual(n.flow.phase, n.modules[0].PHASE_CRANE)
-        n._stage_preview.draw = Mock(return_value=n._current_frame)
         materials = [dict(color_id=color, cy=y, box=(x, y, x + 10, y + 10))
                      for color, x, y in ((4, 120, 30), (5, 180, 30), (2, 150, 60))]
         n.flow.detector.detect_all = Mock(return_value=[materials[1]])
@@ -313,9 +312,11 @@ class TaskManagerManualTest(unittest.TestCase):
             n._step_stage()
         n.pub_serial_cmd.publish.reset_mock()
         n._frame_number = 255
-        n._step_stage()
+        with patch.object(n.flow.converter, 'project_target', return_value=None) as project:
+            n._step_stage()
+        self.assertEqual([c.args[:2] for c in project.call_args_list], [(120, -30), (150, -30)])
         self.assertEqual([call.args[0].data for call in n.pub_serial_cmd.publish.call_args_list],
-                         ['VISION_OBS 255 1 1 1 1 -30 120 0 1', 'VISION_OBS 255 1 6 1 0 -30 150 0 1'])
+                         ['VISION_OBS 255 1 1 1 1 120 -30 0 1', 'VISION_OBS 255 1 6 1 0 150 -30 0 1'])
         n.crane_done_callback(SimpleNamespace(data=True))
         n.flow.detector.detect_all.return_value = [materials[1]]
         n._frame_number = 256
@@ -323,7 +324,7 @@ class TaskManagerManualTest(unittest.TestCase):
         self.assertEqual(n.pub_serial_cmd.publish.call_args.args[0].data, 'VISION_OBS 0 2 1 0 2 0 0 0 1')
         n._frame_number = 257
         n._step_stage()
-        self.assertEqual(n.pub_serial_cmd.publish.call_args.args[0].data, 'VISION_OBS 1 2 1 1 2 -30 180 0 1')
+        self.assertEqual(n.pub_serial_cmd.publish.call_args.args[0].data, 'VISION_OBS 1 2 1 1 2 180 -30 0 1')
 
     def test_placement_uses_mcu_state_and_finishes_without_camera_frames(self):
         n = self.node

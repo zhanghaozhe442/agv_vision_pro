@@ -649,17 +649,7 @@ class MergeTurntableLoop:
         self._using_prediction = False
 
     def _mm_to_pixel(self, x, y, z):
-        """mm 坐标 -> 畸变图像像素坐标 (可视化用)
-
-        与 CoordConverter.material_pixel_to_mm 严格互逆: 用针孔+畸变模型
-        正投影 (Y/Z, X/Z, 1), 使平滑坐标落在检测框中心时 marker 重合。
-        """
-        if z <= 1e-6:
-            return None
-        obj = np.array([[[y / z, x / z, 1.0]]], dtype=np.float64)
-        pt, _ = cv2.projectPoints(obj, np.zeros(3), np.zeros(3),
-                                  self.converter.K, self.converter.dist_coeffs)
-        return int(round(pt[0, 0, 0])), int(round(pt[0, 0, 1]))
+        return self.converter.project_target(x, y, z)
 
     # 0x42 SELECT_RING 已停用；抓取由下位机根据 RAWDATA 坐标流自行处理。
     # def _send_select_ring(self, ring_pos):
@@ -688,9 +678,8 @@ class MergeTurntableLoop:
         xyz = self.detector.box_width_to_mm(mat['box'], self.converter)
         if xyz is None or not all(math.isfinite(value) for value in xyz) or xyz[2] <= 0:
             return None
-        # 相机坐标为右、下。原料站串口约定 X 向下、Y 向右。
-        right, down, depth = xyz
-        return down, right, depth
+        # 物块与转盘圆心沿用相机坐标，X 向右、Y 向下。
+        return xyz
 
     def _pick_bottom_from(self, mats):
         """从检测结果列表中取位置最靠下(v 最大)者

@@ -246,8 +246,7 @@ class StagePreview:
             if flags & 1:
                 color = (255, 0, 255) if target_type != 6 else (255, 230, 60)
                 text += f'FILTERED ({x}, {y}) mm  yaw={yaw / 100:.2f} deg'
-                right, down = (y, x) if target_type in (1, 6) else (x, y)
-                pixel = self.flow.converter.project_target(right, down, depth, reference)
+                pixel = self.flow.converter.project_target(x, y, depth, reference)
                 if pixel is not None:
                     u, v = pixel
                     if 0 <= u < display.shape[1] and 0 <= v < display.shape[0]:

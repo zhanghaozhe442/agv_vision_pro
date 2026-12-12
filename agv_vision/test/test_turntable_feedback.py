@@ -85,7 +85,7 @@ class TurntableFeedbackTests(unittest.TestCase):
         self.assertTrue(self.flow.step_frame(self.frame))
         visible = [(job, label, x, y) for _, job, flags, label, x, y, _, _, _ in self.observations()
                    if flags >> 4 == 1 and flags & 1]
-        self.assertEqual(visible, [(1, 1, -50, 22), (2, 2, -40, 12), (3, 3, -50, 2)])
+        self.assertEqual(visible, [(1, 1, 22, -50), (2, 2, 12, -40), (3, 3, 2, -50)])
         self.assertEqual(self.flow.phase, turntable.PHASE_DONE)
         self.assertEqual(self.output.getvalue().count('🤏 抓取完成'), 3)
 
@@ -119,10 +119,20 @@ class TurntableFeedbackTests(unittest.TestCase):
             self.flow.step_frame(self.frame)
         first, confirmed, moved, missed, recovered = self.observations()[::2]
         self.assertEqual(first[1:8], (1, 0x10, 1, 0, 0, 0, 1))
-        self.assertEqual(confirmed[1:8], (1, 0x11, 1, 130, 80, 0, 1))
-        self.assertTrue(80 < moved[5] < 90)
+        self.assertEqual(confirmed[1:8], (1, 0x11, 1, 80, 130, 0, 1))
+        self.assertTrue(80 < moved[4] < 90)
         self.assertEqual(missed[1:8], (1, 0x10, 1, 0, 0, 0, 1))
         self.assertTrue(recovered[2] & 1)
+
+    def test_material_coordinates_project_back_to_box_center(self):
+        converter = self.flow.converter
+        u, v = round(converter.cx) + 40, round(converter.cy) - 20
+        self.flow.detector.box_width_to_mm.side_effect = None
+        self.flow.detector.box_width_to_mm.return_value = converter.material_pixel_to_mm(u, v, 30)
+        xyz = self.flow._mat_xyz({'box': (u - 15, v - 15, u + 15, v + 15)})
+        self.assertGreater(xyz[0], 0)
+        self.assertLess(xyz[1], 0)
+        self.assertEqual(self.flow._mm_to_pixel(*xyz), (u, v))
 
     def test_single_color_mode_does_not_send_another_colors_coordinates(self):
         args = turntable.parse_args(['--color', '3', '--no-ros'])
@@ -136,7 +146,7 @@ class TurntableFeedbackTests(unittest.TestCase):
         self.flow.step_frame(self.frame)
         self.flow.step_frame(self.frame)
         self.assertEqual([entry[2:6] for entry in self.observations()[::2]],
-                         [(0x10, 1, 0, 0), (0x10, 1, 0, 0), (0x11, 1, 130, 80)])
+                         [(0x10, 1, 0, 0), (0x10, 1, 0, 0), (0x11, 1, 80, 130)])
 
     def test_order_assigns_slots_in_sequence(self):
         args = turntable.parse_args(['--order', '1 5 6', '--no-ros'])
@@ -164,11 +174,11 @@ class TurntableFeedbackTests(unittest.TestCase):
         self.assertEqual(len(observations), 12)
         self.assertTrue(all(obs[2] == 0x60 for obs in observations[1:-1:2]))
         self.assertEqual(observations[-2][:4], (2, 1, 0x11, 1))
-        self.assertEqual(observations[-1], (2, 1, 0x61, 0, 130, 40, 0, 1, 0))
+        self.assertEqual(observations[-1], (2, 1, 0x61, 0, 40, 130, 0, 1, 0))
         center_logs = [call.args[0] for call in self.flow.ros_pub.publish.call_args_list
                        if 'type=6' in call.args[0] and 'xy=None' not in call.args[0]]
         self.assertEqual(center_logs, [
-            'TX VISION_OBS(0x35) job=1 type=6 label=0 xy=(130.0, 40.0) -> SENT',
+            'TX VISION_OBS(0x35) job=1 type=6 label=0 xy=(40.0, 130.0) -> SENT',
         ])
 
     def test_single_moving_block_estimates_center_but_static_block_does_not(self):
@@ -180,7 +190,7 @@ class TurntableFeedbackTests(unittest.TestCase):
             self.flow.step_frame(self.frame)
         centers = self.observations()[1::2]
         self.assertTrue(all(entry[2] == 0x60 for entry in centers[:8]))
-        self.assertEqual(centers[-1][2:6], (0x61, 0, 150, 170))
+        self.assertEqual(centers[-1][2:6], (0x61, 0, 170, 150))
         self.assertEqual(centers[-1][0], self.observations()[-2][0])
 
     def test_alignment_reads_maxsize_from_runtime_config(self):
