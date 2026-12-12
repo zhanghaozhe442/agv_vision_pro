@@ -30,6 +30,7 @@ from agv_vision.runtime_config import get_section
 from agv_vision.serial_protocol import STM32Protocol, VisionObservationMixin
 from agv_vision.tasks.manual_step import STEP_KEYS, StepGuard
 from agv_vision.tasks.ring_centering import CENTER_RING, RingCentering, serialized
+from agv_vision.tasks.target_prediction import TimedKalmanFilter
 PROJECT_DIR = package_share()
 COLORS = {1: 'red', 2: 'yellow', 3: 'blue', 4: 'green',
           5: 'black', 6: 'lightblue'}
@@ -215,6 +216,7 @@ class StackPlaceFlow:
         args.order_colors = list(self.ring_colors)
         self.yaw_filter = RingYawFilter()
         self.target_filter = DetectionFilter()
+        self.target_prediction = TimedKalmanFilter(self.target_filter.jump_mm, 0.5)
         self.centering = RingCentering(5)
         self.step_guard = StepGuard()
         width, height = MAIN_CAMERA_SIZES[args.res]
@@ -244,6 +246,7 @@ class StackPlaceFlow:
         self.protocol.is_crane_done = False
         self.phase = 'SEND'
         self.target_filter.reset()
+        self.target_prediction.reset()
         self.reject('S1: waiting for ring1 base block')
 
     @serialized
@@ -307,6 +310,7 @@ class StackPlaceFlow:
             self.reject(reason)
             self.yaw_filter.reset()
             self.target_filter.reset()
+            self.target_prediction.reset()
             if self.resume_phase == 'ALIGN':
                 self.centering.reset()
             self.yaw_angle = 0.0
@@ -350,6 +354,9 @@ class StackPlaceFlow:
             return None
         material, raw = same_color[0]
         point = (material.get('cx'), material.get('cy'))
+        if raw is None:
+            self.reject(f'ring={ring}: ' + material.get('coordinate_error', 'coordinate conversion failed'))
+            return None
         if (raw is None or len(raw) != 3 or
                 not all(isinstance(v, (float, int)) and math.isfinite(v) for v in (*raw, *point)) or
                 not self.args.depth_range[0] <= raw[2] <= self.args.depth_range[1] or
@@ -367,6 +374,7 @@ class StackPlaceFlow:
         self.reject('waiting base block on next ring')
         self.yaw_filter.reset()
         self.target_filter.reset()
+        self.target_prediction.reset()
         self.yaw_angle = 0.0
         self.sent_at = None
         self.phase = 'DONE' if self.index == 3 else 'SEND'
@@ -405,9 +413,23 @@ class StackPlaceFlow:
         self.yaw_angle = self.yaw_filter.update(ring_result or {})
         same_color = [(m, xyz) for m, xyz in candidates if m.get('color_id') == color]
         target = self._select_base_block(same_color, ring)
-        xyz = self.target_filter.update(target[1] if target is not None else None)
+        now = self.clock()
+        measurement = self.target_filter.update(target[1] if target is not None else None)
+        xyz = None
+        if measurement is not None:
+            self.target_prediction.observe(measurement, now)
+            xyz = measurement
+        elif len(same_color) > 1:
+            self.target_prediction.reset()
+        elif target is None:
+            xyz = self.target_prediction.predict(now)
+        if xyz is not None and (not all(math.isfinite(v) for v in xyz)
+                                or not self.args.depth_range[0] <= xyz[2] <= self.args.depth_range[1]
+                                or any(not -32768 <= v <= 32767 for v in xyz)):
+            xyz = None
+        predicted = xyz is not None and measurement is None
         xy = xyz[:2] if xyz is not None else None
-        box = same_color[0][0].get('box') if same_color else None
+        box = same_color[0][0].get('box') if same_color and not predicted else None
         try:
             sent = self.protocol.observe(5, self.placement, 4, slot, xy=xy,
                                          yaw_deg=self.yaw_angle, box=box, matches=len(same_color),
@@ -420,9 +442,15 @@ class StackPlaceFlow:
             self._wait_for_serial('VISION_OBS(0x35) write failed')
             return
         if centering:
-            point = target[0] if xyz is not None else None
+            point = target[0] if target is not None and xyz is not None else None
             self.point, self.xyz = point, xyz
-            self.reason = 'ring2 base: waiting MCU S1'
+            if xyz is not None:
+                self.reason = (f'ring2 base color={color}: XY=({xyz[0]:.1f},{xyz[1]:.1f})mm; '
+                               f'{"predict; " + self.reason if predicted else "streaming"}, waiting MCU S1')
+            elif target is not None:
+                self.reason = f'ring2 base color={color}: confirming base block; waiting MCU S1'
+            else:
+                self.reason += f'; align color={color}, waiting MCU S1'
             self.protocol.is_crane_done = False
             if xyz is not None:
                 self.raw_count += 1
@@ -433,14 +461,14 @@ class StackPlaceFlow:
                 self.reject(f'ring={self.target_ring}: confirming base block')
             return
 
-        self.point, self.xyz = target[0], xyz
+        self.point, self.xyz = target[0] if target is not None else None, xyz
         x, y = map(round, xy)
         self.raw_count += 1
         self._log_serial(f'TX VISION_OBS(0x35) x={x} y={y} mm yaw_angle={self.yaw_angle:.2f}deg '
                          f'job={self.placement} color={COLORS[self.color]}({self.color}) '
                          f'slot={self.slot} ring={self.target_ring}')
         self.reason = (f'ring={self.target_ring} 0x35 XY=({x},{y}) mm '
-                       f'yaw={self.yaw_angle:.2f}deg; waiting 0x43')
+                       f'yaw={self.yaw_angle:.2f}deg; {"predict; " if predicted else ""}waiting 0x43')
         if waiting:
             return
         # 保留本次发送期间收到的新完成反馈。
@@ -483,6 +511,10 @@ def detect_candidates(detector, converter, frame, roi):
             raw = converter.material_pixel_to_mm(
                 material['cx'], material['cy'], x2 - x1,
                 reference_px=(width // 2, height // 2))
+        else:
+            material['coordinate_error'] = (
+                f'box touches frame/ROI boundary: box={tuple(round(v, 1) for v in box)} '
+                f'ROI={(rx, ry, rw, rh)}')
         candidates.append((material, raw))
     return materials, candidates
 
@@ -508,6 +540,7 @@ class StackPlaceTask(StackPlaceFlow):
             model_path=args.model, conf=args.conf, iou=args.iou,
             center_x=self.reference_px[0], center_y=self.reference_px[1],
             roi=args.roi, min_area=args.min_area)
+        self.detector.max_area = math.inf
         scale = calibration_pixel_scale(self.width)
         hough_scale = max(0.25, min(1.0, float(getattr(args, 'hough_scale', 0.5))))
         self.ring_detector = RingDetector({
@@ -578,6 +611,7 @@ def run(args):
                 model_path=args.model, conf=args.conf, iou=args.iou,
                 center_x=width // 2, center_y=height // 2,
                 roi=args.roi, min_area=args.min_area)
+            detector.max_area = math.inf
             print(f'码垛模型 {args.model} ({getattr(detector, "backend", "hsv")})', flush=True)
             scale = calibration_pixel_scale(width)
             hough_scale = max(0.25, min(1.0, float(getattr(args, 'hough_scale', 0.5))))

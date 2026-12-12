@@ -159,6 +159,22 @@ class StackPlaceLogicTest(unittest.TestCase):
         self.assertEqual(self.payload(self.frames(protocol)[-1])[0:6], (1, 1, 0x41, 2, 12, -50))
         self.assertEqual(flow.phase, 'WAIT_DONE')
 
+    def test_alignment_continues_to_send_every_frame_until_s1(self):
+        flow, protocol = self.flow(start_aligned=False)
+        for seq in range(20):
+            flow.step(self.candidate(color=3), frame_seq=seq)
+        frames = self.frames(protocol, visible_only=False)
+        self.assertEqual(len(frames), 20)
+        self.assertTrue(all(self.payload(f)[2:4] == (0x41, 3) for f in frames))
+        self.assertEqual(flow.phase, 'ALIGN')
+        self.assertIn('streaming, waiting MCU S1', flow.reason)
+        flow.step([(dict(color_id=3, cx=20., cy=20.,
+                         coordinate_error='box touches frame/ROI boundary'), None)])
+        self.assertIn('box touches frame/ROI boundary', flow.reason)
+        self.assertIn('waiting MCU S1', flow.reason)
+        self.assertTrue(self.frames(protocol, visible_only=False)[-1][4] & 1)
+        self.assertIn('predict', flow.reason)
+
     def test_0x35_uses_label_and_job_with_invisible_then_filtered_coordinates(self):
         flow, protocol = self.flow(confirm_frames=None)
         flow.step(self.candidate(), frame_seq=255)
@@ -178,7 +194,8 @@ class StackPlaceLogicTest(unittest.TestCase):
         self.assertEqual(self.payload(confirmed), (0, 1, 0x41, 2, 12, -50, 17900, 5, 0))
         self.assertTrue(12 < self.payload(updated)[4] < 22)
         self.assertTrue(17900 < abs(self.payload(updated)[6]) <= 18000)
-        self.assertEqual(self.payload(missed), (2, 1, 0x40, 2, 0, 0, 0, 5, 0))
+        self.assertEqual(self.payload(missed)[0:4], (2, 1, 0x41, 2))
+        self.assertIn('predict', flow.reason)
         self.assertEqual(flow.phase, 'WAIT_DONE')
 
     def test_after_alignment_first_target_away_from_deadzone_accepts_completion(self):
@@ -198,6 +215,36 @@ class StackPlaceLogicTest(unittest.TestCase):
             self.assertEqual(flow.phase, 'SEND')
             self.assertIsNone(flow.sent_at)
             self.assertFalse(self.frames(protocol))
+
+    def test_prediction_expires_and_does_not_cross_s1_or_color_change(self):
+        flow, protocol = self.flow(start_aligned=False)
+        flow.clock = Mock(return_value=10.)
+        flow.step(self.candidate(color=3))
+        flow.clock.return_value = 10.2
+        flow.step([])
+        self.assertTrue(self.frames(protocol, visible_only=False)[-1][4] & 1)
+        flow.clock.return_value = 10.51
+        flow.step([])
+        self.assertFalse(self.frames(protocol, visible_only=False)[-1][4] & 1)
+        flow.step(self.candidate(color=3))
+        protocol.on_mcu_state(McuState(8, 5, 1, 1, 0, 0, 0, 0, 0))
+        flow.step([])
+        self.assertEqual(flow.phase, 'SEND')
+        self.assertFalse(self.frames(protocol, visible_only=False)[-1][4] & 1)
+        flow.step(self.candidate())
+        protocol.is_crane_done = True
+        flow.step([])
+        flow.step([])
+        self.assertEqual(flow.index, 1)
+        self.assertFalse(self.frames(protocol, visible_only=False)[-1][4] & 1)
+
+    def test_same_color_ambiguity_stops_prediction(self):
+        flow, protocol = self.flow()
+        flow.step(self.candidate())
+        flow.step(self.candidate() + self.candidate(x=200.))
+        self.assertFalse(self.frames(protocol, visible_only=False)[-1][4] & 1)
+        flow.step([])
+        self.assertFalse(self.frames(protocol, visible_only=False)[-1][4] & 1)
 
     def test_failed_observation_waits_for_serial_without_resending_old_data(self):
         flow, protocol = self.flow()
@@ -279,7 +326,7 @@ class StackPlaceLogicTest(unittest.TestCase):
             self.assertNotIn(' z=', log)
             self.assertFalse(log.startswith('DRY '))
         flow.step([])
-        self.assertEqual(len(logs), len(frames))
+        self.assertEqual(len(logs), len(frames) + 1)
 
     def test_logging_failure_does_not_interrupt_completion_state(self):
         flow, protocol = self.flow()
