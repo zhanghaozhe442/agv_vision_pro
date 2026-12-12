@@ -20,27 +20,32 @@
 
 按键:
     q        退出
-    s        截图
+    s        保存原图
     c/空格   串口未连接时: 模拟收到 crane_done (切下一环)
     r        从 1 号环重新开始
 """
 
 import argparse
 import os
+from pathlib import Path
 import sys
 import time
 
+# 直接运行脚本时，优先从同一份源码加载 agv_vision。
+if __package__ in (None, ''):
+    sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+
 import cv2
 
-from agv_vision.paths import package_share, snapshot_dir
-SCRIPT_DIR = str(snapshot_dir())
+from agv_vision.paths import package_share
 PROJECT_DIR = str(package_share())
 
 from agv_vision.ring_detector import RingDetector
 from agv_vision.ring_identity_cache import RingIdentityVision
-from agv_vision.camera_modes import MAIN_CAMERA_SIZES
+from agv_vision.camera_modes import DEFAULT_MAIN_CAMERA_RES, MAIN_CAMERA_SIZES
 from agv_vision.coord_converter import CoordConverter, INTRINSICS, calibration_pixel_scale
 from agv_vision.detection_filter import DetectionFilter, RingYawFilter
+from agv_vision.tasks.ring_centering import CENTER_RING, RingCentering
 from agv_vision.tasks.ring_protocol import RingSTM32Protocol as STM32Protocol
 
 from agv_vision.tasks.camera_utils import (
@@ -48,7 +53,10 @@ from agv_vision.tasks.camera_utils import (
     set_camera_resolution,
     list_video_indices,
 )
-from agv_vision.tasks.web_view import WebViewer, display_available
+from agv_vision.tasks.web_view import (
+    PREVIEW_WIDTH, TerminalKeyboard, WebViewer, display_available,
+    open_preview_window, save_raw_snapshot,
+)
 
 
 RING_SEQUENCE = (1, 2, 3)
@@ -57,6 +65,7 @@ SLOT_COLORS = {1: (0, 0, 255), 2: (0, 255, 0), 3: (255, 0, 0)}
 
 PHASE_ALIGN = 'align'
 PHASE_DONE = 'done'
+PREVIEW_TITLE = 'Ring Place Test (0x35 + crane_done)'
 
 
 def parse_args(argv):
@@ -68,8 +77,10 @@ def parse_args(argv):
                    help='串口设备, 如 /dev/ttyUSB0 (省略则自动搜索)')
     p.add_argument('--port', dest='port_opt', default=None,
                    help='串口设备 (同位置参数)')
-    p.add_argument('--res', type=int, choices=MAIN_CAMERA_SIZES, default=640,
-                   help='分辨率 (默认640)')
+    p.add_argument('--manual-step', action='store_true',
+                   help='实时相机手动预演，按 c/空格推进，禁用串口')
+    p.add_argument('--res', type=int, choices=MAIN_CAMERA_SIZES, default=DEFAULT_MAIN_CAMERA_RES,
+                   help='分辨率宽度 (配置默认 %(default)s)')
     p.add_argument('--ring-order', nargs=3, type=int, choices=(1, 2, 3),
                    help='按车上颜色顺序与二维码映射得到的暂存环位顺序')
     p.add_argument('--colors', nargs=3, type=int, choices=range(1, 7),
@@ -118,6 +129,8 @@ def parse_args(argv):
                    help='禁用本地窗口, 只保留浏览器画面')
     args = p.parse_args(argv)
     args.port = args.port or args.port_opt
+    if args.manual_step and args.port:
+        p.error('--manual-step 与串口参数不能同时使用')
     scale = calibration_pixel_scale(args.res)
     if args.min_radius is None:
         args.min_radius = max(6, int(20 * scale))
@@ -240,6 +253,7 @@ class RingPlaceTest:
         self.show_window = True
         self.yaw_filter = RingYawFilter()
         self.target_filter = DetectionFilter()
+        self.centering = RingCentering()
         self.ring_seq = list(getattr(args, 'ring_order', None) or RING_SEQUENCE)
         colors, positions = getattr(args, 'colors', None), getattr(args, 'positions', None)
         slots = getattr(args, 'slot_colors', None)
@@ -266,6 +280,7 @@ class RingPlaceTest:
         self._reason = ''
         self._last_serial_scan = 0.0
         self._slot_labels = []
+        self._slot_px = {}
         self._last_result, self._last_slots = {}, {}
         self._place_sent = False
 
@@ -326,7 +341,11 @@ class RingPlaceTest:
         print(f'✅ 环号识别: backend={args.ring_digit_backend} '
               f'model={getattr(self.digit_reader, "model_dir", "-")}')
 
-        self.stm32 = protocol if protocol is not None else connect_serial(args.port)
+        self.manual_step = protocol is None and getattr(args, 'manual_step', False)
+        if self.manual_step:
+            self.stm32 = STM32Protocol()
+        else:
+            self.stm32 = protocol if protocol is not None else connect_serial(args.port)
         self.stm32.on_rx_data = self._on_rx
 
     # ---------------- 发送 ----------------
@@ -344,6 +363,7 @@ class RingPlaceTest:
         tracked = self.identity.process(frame, result)
         slot_mm = {}
         self._slot_depths = {}
+        self._slot_px = {}
         # 槽位像素位置 + 印刷数字识别出的实际环号。
         self._slot_labels = list(self.identity.labels)
         self._slot_tracking_status = self.identity.status
@@ -357,6 +377,7 @@ class RingPlaceTest:
             if mm is not None:
                 slot_mm[t['slot_id']] = (mm[0], mm[1])
                 self._slot_depths[t['slot_id']] = mm[2]
+                self._slot_px[t['slot_id']] = (t['cx'], t['cy'])
         return slot_mm
 
     def _consume_place_done(self):
@@ -373,17 +394,27 @@ class RingPlaceTest:
     def step_align(self, result, slot_mm):
         if self._consume_place_done():
             return
-        target = self.target_filter.update(slot_mm.get(self.target_ring))
+        centering = self.ring_idx == 0 and self.centering.active
+        ring = CENTER_RING if centering else self.target_ring
+        target = self.target_filter.update(slot_mm.get(ring))
         yaw = self.yaw_filter.update(result)
+        reference = (self.detector.center_x, self.detector.center_y)
         self.last_mm = target
-        self._reason = f'ring{self.target_ring} 0x35 observation={target}'
+        self._reason = f'ring{ring} 0x35 observation={target}'
         sent = self.stm32.observe_ring(
-            4, self.ring_idx + 1, self.target_ring, target, yaw, self.identity.rois,
-            depth_mm=getattr(self, '_slot_depths', {}).get(self.target_ring),
-            reference_px=(self.detector.center_x, self.detector.center_y))
+            4, self.ring_idx + 1, ring, target, yaw, self.identity.rois,
+            depth_mm=getattr(self, '_slot_depths', {}).get(ring), reference_px=reference)
         if sent and target is not None:
             self.cc_count += 1
-            self._ros_log(f'TX 0x35 job={self.ring_idx + 1} ring={self.target_ring} xy={target} yaw={yaw:.2f}')
+            self._ros_log(f'TX 0x35 job={self.ring_idx + 1} ring={ring} xy={target} yaw={yaw:.2f}')
+
+        if centering:
+            point = self._slot_px.get(ring) if sent and target is not None else None
+            self._reason = self.centering.update(self.stm32.frame_seq, point, reference)
+            self.stm32.is_crane_done = False
+            if not self.centering.active and ring != self.target_ring:
+                self.target_filter.reset()
+            return
 
         if sent and target is not None and not self._place_sent:
             self._place_sent = True
@@ -418,7 +449,8 @@ class RingPlaceTest:
         self.yaw_filter.reset()
         self.target_filter.reset()
         self._reason = f'switch to ring{self.target_ring}'
-        print(f'➡️  切换到环{self.target_ring} (持续发送0x35，收到0x43后切环)')
+        next_step = '等待手动推进' if self.manual_step else '持续发送0x35，收到0x43后切环'
+        print(f'➡️  切换到环{self.target_ring} ({next_step})')
 
     def restart(self):
         self.place_count = 0
@@ -430,11 +462,12 @@ class RingPlaceTest:
         self.yaw_filter.reset()
         self.target_filter.reset()
         self.identity.reset()
+        self.centering.reset()
         self._last_result, self._last_slots = {}, {}
         self._place_sent = False
         self._send_t0 = None
-        self._reason = 'restart: ring1'
-        print('🔄 重新开始: 环1 (首次成功发送有效0x35后等待0x43)')
+        self._reason = 'restart: centering ring2'
+        print('🔄 重新开始: 先对中 2 号环')
 
     def step_frame(self, frame, frame_seq=None):
         """按本文件的环位顺序完成整段暂存放置。"""
@@ -452,7 +485,7 @@ class RingPlaceTest:
     # ---------------- 串口自动重连 ----------------
 
     def _auto_reconnect_serial(self):
-        if self.stm32.is_connected:
+        if self.manual_step or self.stm32.is_connected:
             return
         now = time.time()
         if now - self._last_serial_scan < SERIAL_RESCAN_INTERVAL:
@@ -480,11 +513,12 @@ class RingPlaceTest:
         if result:
             self.detector.draw_overlay(display, result, labels=self._slot_labels or None)
 
+        ring = CENTER_RING if self.ring_idx == 0 and self.centering.active else self.target_ring
         cv2.putText(display,
-                    f'[PLACE] ring={self.target_ring}/3 '
+                    f'[PLACE] ring={ring}/3 '
                     f'phase={self.phase} done={self.place_count}',
                     (10, 22), cv2.FONT_HERSHEY_SIMPLEX, 0.55,
-                    SLOT_COLORS.get(self.target_ring, (255, 255, 255)), 2)
+                    SLOT_COLORS.get(ring, (255, 255, 255)), 2)
 
         for i, rid in enumerate((1, 2, 3)):
             if rid in slot_mm:
@@ -518,11 +552,10 @@ class RingPlaceTest:
         if self.web is not None:
             self.web.update(display)
         if self.show_window:
-            cv2.imshow('Ring Place Test (0x35 + crane_done)',
-                       display)
+            cv2.imshow(PREVIEW_TITLE, display)
 
-    def _read_key(self):
-        key = None
+    def _read_key(self, keyboard=None):
+        key = keyboard.read() if keyboard is not None else None
         if self.show_window:
             key = cv2.waitKey(1) & 0xFF
         if self.web is not None:
@@ -533,18 +566,23 @@ class RingPlaceTest:
 
     # ---------------- 主循环 ----------------
 
-    def run(self):
+    def run(self, keyboard=None):
         print(f'✅ 摄像头: {self.cam_idx} {self.width}x{self.height}')
         print(f'✅ 圆环序列: {self.ring_seq} '
               f'(radius {self.args.min_radius}-{self.args.max_radius})')
-        print('逐帧发送 0x35 环位观测，首次有效发送后等待 0x43')
-        print('等 crane_done 切下一环, 按 q 退出, 按 r 重新开始')
+        if self.manual_step:
+            print('手动预演：实时相机，串口关闭。按 c/空格推进一件，r 重置，q 退出')
+        else:
+            print('逐帧发送 0x35 环位观测，首次有效发送后等待 0x43')
+            print('等 crane_done 切下一环, 按 q 退出, 按 r 重新开始')
         print('-' * 60)
 
         self._reason = f'ring{self.target_ring} align'
 
         fail = 0
         try:
+            if self.show_window:
+                open_preview_window(PREVIEW_TITLE, self.width, self.height)
             while True:
                 self.frame_stamp_ns = time.time_ns()
                 ret, frame = self.cap.read()
@@ -562,15 +600,11 @@ class RingPlaceTest:
                 display = self.draw(frame, self._last_result, self._last_slots)
                 self._render(display)
 
-                key = self._read_key()
+                key = self._read_key(keyboard)
                 if key == ord('q'):
                     break
-                elif key == ord('s'):
-                    path = os.path.join(
-                        SCRIPT_DIR,
-                        f'ring_place_snapshot_{time.strftime("%H%M%S")}.png')
-                    cv2.imwrite(path, display)
-                    print(f'✅ 截图已保存: {path}')
+                elif key in (ord('s'), ord('S')):
+                    save_raw_snapshot(frame, 'ring_place_snapshot')
                 elif key == ord('r'):
                     self.restart()
                 elif key in (ord('c'), ord(' ')):
@@ -606,13 +640,15 @@ def main():
     want_web = (args.web or args.no_window or not has_gui) and args.web_port != 0
     try:
         if want_web:
-            viewer = WebViewer('Ring Place Test', port=args.web_port)
+            viewer = WebViewer('Ring Place Test', port=args.web_port,
+                               max_width=PREVIEW_WIDTH, save_raw=True)
             print(f'🌐 无桌面/浏览器模式: http://<本机IP>:{viewer.port}/ '
                   f'(按钮代替 q/s/r/c/空格)')
         flow = RingPlaceTest(args, ros_pub=ros_pub)
         flow.web = viewer
         flow.show_window = (not args.no_window) and has_gui and not args.web
-        flow.run()
+        with TerminalKeyboard(args.manual_step and not flow.show_window) as keyboard:
+            flow.run(keyboard)
     except KeyboardInterrupt:
         print('\n✅ 程序退出')
     finally:

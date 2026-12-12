@@ -50,7 +50,7 @@ import rclpy
 from rclpy.node import Node
 from sensor_msgs.msg import Image
 from std_msgs.msg import Bool, String
-from agv_vision.camera_modes import DEFAULT_MAIN_CAMERA_RES, MAIN_CAMERA_SIZES
+from agv_vision.camera_modes import DEFAULT_MAIN_CAMERA_RES, MAIN_CAMERA_SIZES, scale_camera_roi
 from agv_vision.runtime_config import get_section
 from agv_vision.image_bridge import ImageBridge
 from agv_vision.serial_protocol import VisionObservationMixin
@@ -1008,9 +1008,7 @@ class TaskManagerNodeManual(HeartbeatTaskMixin, Node):
                 '--slot-colors', *map(str, self._slot_colors), *res_args], integrated=True)
             args.model, args.timeout = model, timeout
             roi = self.get_parameter('tested_stack_roi').value
-            width, height = MAIN_CAMERA_SIZES[res]
-            args.roi = [round(value * factor) for value, factor in
-                        zip(roi, (width / 640, height / 480, width / 640, height / 480))]
+            args.roi = scale_camera_roi(roi, MAIN_CAMERA_SIZES[res])
             for name, value in getattr(self, 'ring_vision_config', {}).items():
                 setattr(args, name, value)
             args.ring_color_map = dict(getattr(self, 'color_to_ring', {}))

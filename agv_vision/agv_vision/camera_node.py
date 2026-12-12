@@ -20,7 +20,7 @@ from pathlib import Path
 if __package__ in (None, ''):
     sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from agv_vision.camera_modes import MAIN_CAMERA_SIZES
+from agv_vision.camera_modes import DEFAULT_MAIN_CAMERA_RES, MAIN_CAMERA_SIZES
 from agv_vision.image_bridge import ImageBridge
 from agv_vision.camera_discovery import discover_cameras, select_camera_roles
 
@@ -36,7 +36,7 @@ class CameraNode(Node):
         self.declare_parameter('qr_camera_index', 1)
         self.declare_parameter('frame_width', 640)
         self.declare_parameter('frame_height', 480)
-        self.declare_parameter('main_camera_res', 0)
+        self.declare_parameter('main_camera_res', DEFAULT_MAIN_CAMERA_RES)
         self.declare_parameter('fps', 30.0)
         self.declare_parameter('use_qr_camera', True)
         self.declare_parameter('keep_qr_camera_open', False)

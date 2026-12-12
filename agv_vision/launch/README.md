@@ -22,7 +22,7 @@ ros2 launch agv_vision imu_serial.launch.py imu_port:=/dev/ttyUSB1
 
 两条命令是不同使用场景。完整主流程也可通过 `enable_imu:=true` 包含 IMU，不要同时重复启动相同设备节点。
 主流程默认主相机直接扫码，`use_qr_camera:=true` 才启动独立扫码节点。
-主相机默认采集 1920×1080，并对原始像素使用对应的内参和畸变系数。使用旧分辨率时可传入 `main_camera_res:=320` 或 `main_camera_res:=640` 选择对应标定。单工位脚本用 `--res` 选择标定宽度。
+主流程和单工位默认读取 `camera.main_camera_res`（1920×1080）和对应宽度的 `camera.intrinsics`。修改配置后重新启动即可生效。转盘和码垛 ROI 按 `camera.roi_reference_res` 定义像素坐标。临时可用 `main_camera_res` 启动参数或单工位 `--res` 指定宽度。 [agv_runtime.yaml](../config/agv_runtime.yaml)
 浏览器预览随主流程启动，地址为 `http://设备IP:8080`。作业页显示当前 `0x35` 的滤波坐标，未通过检测确认时不绘制目标十字。
 `source_dir` 用于源码调试路径；普通安装通过包内已安装入口运行。
 

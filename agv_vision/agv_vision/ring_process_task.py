@@ -14,7 +14,7 @@ if str(_REPO_ROOT) not in sys.path:
 from agv_vision.ring_identity_cache import RingIdentityVision
 
 
-from agv_vision.camera_modes import MAIN_CAMERA_SIZES
+from agv_vision.camera_modes import DEFAULT_MAIN_CAMERA_RES, MAIN_CAMERA_SIZES
 from agv_vision.coord_converter import calibration_pixel_scale
 from agv_vision.tasks import ring_place_grab as legacy
 from agv_vision.paths import yolo_model_path
@@ -44,7 +44,7 @@ class RingProcessTask(legacy.RingPlaceGrabTest):
         tracked=self.identity.process(frame,result)
         self._slot_labels=list(self.identity.labels)
         self._slot_tracking_status=self.identity.status
-        self._slot_px={item['slot_id']:(int(round(item['cx'])),int(round(item['cy']))) for item in tracked}
+        self._slot_px={item['slot_id']:(item['cx'],item['cy']) for item in tracked}
         slots={}
         self._slot_depths = {}
         for item in tracked:
@@ -145,11 +145,13 @@ def main(argv=None):
     serial_mode.add_argument('--serial-port',default='/dev/ttyACM0',
                              help='实车串口，默认 /dev/ttyACM0，波特率115200')
     serial_mode.add_argument('--preview',action='store_true',help='只在内存中记录封包，不连接串口')
+    serial_mode.add_argument('--manual-step', action='store_true',
+                             help='手动预演，按 c/空格推进，禁用串口')
     parser.add_argument('--task-code',default='412+321+214+312')
     parser.add_argument('--batch',type=int,choices=(1,2),default=1)
     parser.add_argument('--phase',choices=('place','grab'),default='place')
     parser.add_argument('--model',default=yolo_model_path())
-    parser.add_argument('--res',type=int,choices=MAIN_CAMERA_SIZES,default=640)
+    parser.add_argument('--res',type=int,choices=MAIN_CAMERA_SIZES,default=DEFAULT_MAIN_CAMERA_RES)
     parser.add_argument('--conf',type=float,default=.25)
     parser.add_argument('--frames',type=int,default=0)
     parser.add_argument('--headless',action='store_true')
@@ -160,14 +162,17 @@ def main(argv=None):
     parser.add_argument('--ros-topic',default='/ring_place_grab/serial_log',
                         help='ROS2话题名 (默认 %(default)s)')
     cli=parser.parse_args(argv)
-    if cli.preview:
+    width,height=MAIN_CAMERA_SIZES[cli.res]
+    if cli.preview or cli.manual_step:
         cli.serial_port=''
     parsed=parse_task_code(cli.task_code)
     if not parsed or not parsed['parse_ok']:
         parser.error('任务码必须是有效的四组三位数字')
     if cli.frames<0:
         parser.error('--frames 不能为负数')
-    if cli.headless and cli.image and cli.frames==0:
+    if cli.manual_step and not legacy.display_available():
+        cli.headless = True
+    if cli.headless and not cli.manual_step and cli.image and cli.frames==0:
         cli.frames=30
     colors=parsed[f'batch{cli.batch}_colors']
     positions=parsed[f'batch{cli.batch}_positions']
@@ -205,9 +210,12 @@ def main(argv=None):
         capture=Capture(); protocol._serial=capture; protocol._connected=True
         protocol.preview_mode=True
         print('PREVIEW：仅记录内存封包，不发送真实串口',flush=True)
+        if cli.manual_step:
+            print('手动预演：按 c/空格推进一件，r 重置，q 退出', flush=True)
     flow=cap=None
     try:
         flow=RingProcessTask(args,ros_pub,protocol=protocol)
+        flow.manual_step = cli.manual_step
         flow.digit_reader.load()
         if cli.phase=='grab':
             flow.phase=legacy.PHASE_GRAB
@@ -223,41 +231,47 @@ def main(argv=None):
                 raise RuntimeError('无法打开视频或相机')
             if not cli.video:
                 # 与原测试脚本一致：先指定MJPEG，再请求标定分辨率并等待驱动生效。
-                legacy.set_camera_resolution(cap,cli.res,cli.res*3//4)
+                legacy.set_camera_resolution(cap,width,height)
         count=0; display=None
-        while cli.frames==0 or count<cli.frames:
-            started=time.monotonic()
-            flow.frame_stamp_ns=time.time_ns()
-            if still is not None:
-                frame=still.copy()
-            else:
-                ok,frame=cap.read()
-                if not ok: break
-            width,height=cli.res,cli.res*3//4
-            if count==0:
-                print(f'实际图像: {frame.shape[1]}x{frame.shape[0]}；标定尺寸: {width}x{height}',flush=True)
-            if frame.shape[:2]!=(height,width):
+        with legacy.TerminalKeyboard(cli.manual_step and cli.headless) as keyboard:
+            while cli.frames==0 or count<cli.frames:
+                started=time.monotonic()
+                flow.frame_stamp_ns=time.time_ns()
+                if still is not None:
+                    frame=still.copy()
+                else:
+                    ok,frame=cap.read()
+                    if not ok: break
+                if count==0:
+                    print(f'实际图像: {frame.shape[1]}x{frame.shape[0]}；标定尺寸: {width}x{height}',flush=True)
+                if frame.shape[:2]!=(height,width):
+                    if cli.serial_port:
+                        raise RuntimeError(f'实际图像{frame.shape[1]}x{frame.shape[0]}与标定{width}x{height}不匹配，停止发送坐标')
+                    ratio=min(width/frame.shape[1],height/frame.shape[0])
+                    resized=cv2.resize(frame,(int(frame.shape[1]*ratio),int(frame.shape[0]*ratio)))
+                    frame=np.full((height,width,3),240,np.uint8)
+                    frame[:resized.shape[0],:resized.shape[1]]=resized
                 if cli.serial_port:
-                    raise RuntimeError(f'实际图像{frame.shape[1]}x{frame.shape[0]}与标定{width}x{height}不匹配，停止发送坐标')
-                ratio=min(width/frame.shape[1],height/frame.shape[0])
-                resized=cv2.resize(frame,(int(frame.shape[1]*ratio),int(frame.shape[0]*ratio)))
-                frame=np.full((height,width,3),240,np.uint8)
-                frame[:resized.shape[0],:resized.shape[1]]=resized
-            if cli.serial_port:
-                flow._auto_reconnect_serial()
-            done=flow.step_frame(frame)
-            display=flow.draw(frame)
-            count+=1
-            if not cli.headless:
-                cv2.imshow('Ring ROI cached IDs / YOLO grab - '+('SERIAL' if cli.serial_port else 'PREVIEW'),display)
-                cv2.imshow('Ring internal ROIs',flow.identity.roi_panel())
-                key=cv2.waitKey(1)&255
-                if key in (ord('q'),27): break
-                if key in (ord('c'),32) and not cli.serial_port:
-                    protocol.is_crane_done=True
-                if key==ord('r'): flow.restart()
-            if done: break
-            time.sleep(max(0.,1/30-(time.monotonic()-started)))
+                    flow._auto_reconnect_serial()
+                done=flow.step_frame(frame)
+                display=flow.draw(frame)
+                count+=1
+                key = keyboard.read()
+                if not cli.headless:
+                    cv2.imshow('Ring ROI cached IDs / YOLO grab - '+('SERIAL' if cli.serial_port else 'PREVIEW'),display)
+                    cv2.imshow('Ring internal ROIs',flow.identity.roi_panel())
+                    key=cv2.waitKey(1)&255
+                if key in (ord('q'), 27):
+                    break
+                if key in (ord('c'), ord(' ')) and not cli.serial_port:
+                    if cli.manual_step:
+                        flow.simulate_done()
+                    else:
+                        protocol.is_crane_done=True
+                if key == ord('r'):
+                    flow.restart()
+                if done: break
+                time.sleep(max(0.,1/30-(time.monotonic()-started)))
         report=dict(frames=count,phase=flow.phase,target_ring=flow.target_ring,
                     skipped_grab_rings=[],
                     visible_count=flow.identity.visible_count,stable_count=flow.identity.stable_count,

@@ -6,6 +6,11 @@ import yaml
 
 
 _FALLBACK_CONFIG = {
+    'camera': {
+        'main_camera_res': 1920,
+        'roi_reference_res': 640,
+        'intrinsics': {},
+    },
     'ring_shift': {
         'process_3_to_1_dy_mm': -300.0,
         'storage_3_to_1_dx_mm': -300.0,
@@ -41,7 +46,7 @@ _FALLBACK_CONFIG = {
         'qr_search_max': 10,
     },
     'ring_place_grab': {
-        'DEADZONE': [6.0, 4.0],
+        'DEADZONE': [10.0, 10.0],
     },
     'turntable_vision': {
         'MAXSIZE': 3.0,
@@ -121,7 +126,7 @@ def get_section(section, keys=None, base_dir=None):
 
 
 def ring_deadzone_size(override=None):
-    """读取粗加工和码垛的对中死区全宽、全高（像素）。"""
+    """读取粗加工和暂存区的对中死区全宽、全高（像素）。"""
     size = get_section('ring_place_grab')['DEADZONE'] if override is None else override
     if (not isinstance(size, (list, tuple)) or len(size) != 2
             or any(type(value) not in (int, float) or not math.isfinite(value) or value <= 0

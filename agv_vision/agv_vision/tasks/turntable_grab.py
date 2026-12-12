@@ -26,7 +26,7 @@ YOLO 只处理固定 ROI 区域，微调目标由检测到的物块中心计算�
   --seq "1 2 3+321"  顺序抓取: 颜色序列 + 车上槽位序列 (推荐)
   --order "1 2 3"    只给颜色序列 (车上槽位用 --task / 默认映射)
   --count N          闭环抓取物块个数 (默认3; 给 --seq/--order 时=序列长度)
-  --res 320|640|1920      分辨率 (默认640, 自动选对应相机内参)
+  --res 320|640|1920      分辨率宽度 (默认使用配置文件的 camera.main_camera_res)
   --model PATH       YOLO onnx 模型路径 (默认项目根目录 best.onnx)
   --conf 0.25        YOLO 置信度阈值
   --iou 0.45         YOLO NMS IoU 阈值
@@ -44,26 +44,30 @@ YOLO 只处理固定 ROI 区域，微调目标由检测到的物块中心计算�
   r 重置本轮   1-6 选择单色模式的目标色
   f    强制推进当前件
   c    串口未连接时模拟 crane_done
-  s 截图   q 退出
+  s 保存原图   q 退出
 """
 
 import argparse
 import math
 import os
+from pathlib import Path
 import sys
 import time
 import threading
 
+# 直接运行脚本时，优先从同一份源码加载 agv_vision。
+if __package__ in (None, ''):
+    sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+
 import cv2
 import numpy as np
 
-from agv_vision.paths import package_share, snapshot_dir, yolo_model_path
-SCRIPT_DIR = str(snapshot_dir())
+from agv_vision.paths import package_share, yolo_model_path
 PROJECT_DIR = str(package_share())
 
 from agv_vision.material_detector import COLOR_NAMES, create_material_detector, get_material_detector_mode
 from agv_vision.yolo_detector import YoloDetector
-from agv_vision.camera_modes import MAIN_CAMERA_SIZES
+from agv_vision.camera_modes import DEFAULT_MAIN_CAMERA_RES, MAIN_CAMERA_SIZES, scale_camera_roi
 from agv_vision.coord_converter import CoordConverter, INTRINSICS, calibration_pixel_scale
 from agv_vision.runtime_config import get_section
 from agv_vision.detection_filter import DetectionFilter
@@ -75,7 +79,11 @@ from agv_vision.tasks.camera_utils import (
     set_camera_resolution,
     list_video_indices,
 )
-from agv_vision.tasks.web_view import WebViewer, display_available
+from agv_vision.tasks.target_prediction import TimedKalmanFilter
+from agv_vision.tasks.web_view import (
+    PREVIEW_WIDTH, TerminalKeyboard, WebViewer, display_available,
+    open_preview_window, save_raw_snapshot,
+)
 
 COLOR_BGR = {
     1: (0, 0, 255),
@@ -104,6 +112,10 @@ RX_LABELS = {
 }
 
 SERIAL_RESCAN_INTERVAL = 2.0  # 串口未连接时自动重连的扫描间隔 (秒)
+# 匀速模型只用于转盘圆弧的很短一段，先累计两个实测时间间隔。
+TURNTABLE_PREDICTION_SEC = 0.12
+TURNTABLE_PREDICTION_SAMPLES = 3
+PREVIEW_TITLE = 'Merge Turntable Loop: TUNE -> GRAB'
 
 # 阶段名
 PHASE_CRANE = 'crane_wait'      # 0x42已停用, 等 crane_done
@@ -122,11 +134,14 @@ def parse_args(argv):
                    help='摄像头索引 (默认自动)')
     p.add_argument('port', nargs='?', default=None,
                    help='串口设备, 如 /dev/ttyUSB0 (省略则自动搜索)')
+    p.add_argument('--manual-step', action='store_true',
+                   help='实时相机手动预演，按 c/空格推进，禁用串口')
     p.add_argument('color', nargs='?', type=int, default=None,
                    help='目标颜色编号 1-6')
     p.add_argument('--color', dest='color_opt', type=int, default=1,
                    help='目标颜色编号 (默认1=红)')
-    p.add_argument('--res', type=int, choices=MAIN_CAMERA_SIZES, default=640)
+    p.add_argument('--res', type=int, choices=MAIN_CAMERA_SIZES, default=DEFAULT_MAIN_CAMERA_RES,
+                   help='分辨率宽度 (配置默认 %(default)s)')
     p.add_argument('--model', default=yolo_model_path(),
                    help='YOLO onnx 模型路径 (默认项目根目录 best.onnx)')
     p.add_argument('--conf', type=float, default=0.35,
@@ -170,6 +185,8 @@ def parse_args(argv):
     p.add_argument('--no-window', action='store_true',
                    help='禁用本地窗口, 只保留浏览器画面')
     args = p.parse_args(argv)
+    if args.manual_step and args.port:
+        p.error('--manual-step 与串口参数不能同时使用')
     if args.color is not None:
         args.color_opt = args.color
     if args.color_opt not in COLOR_NAMES:
@@ -420,22 +437,9 @@ class MergeTurntableLoop:
                 self.cap, *MAIN_CAMERA_SIZES[args.res]
             )
 
-        # 固定 YOLO ROI（优先命令行 --roi，否则读取 agv_runtime.yaml 中以 640x480 为基准的 roi）
-        cfg_roi = turntable_cfg['roi']
-        if not isinstance(cfg_roi, (list, tuple)) or len(cfg_roi) != 4:
-            raise ValueError('turntable_vision.roi 必须是 4 元列表 [x, y, w, h]')
-        rx = round(cfg_roi[0] * self.width / 640)
-        ry = round(cfg_roi[1] * self.height / 480)
-        rw = round(cfg_roi[2] * self.width / 640)
-        rh = round(cfg_roi[3] * self.height / 480)
-        if not (rx >= 0 and ry >= 0 and rw > 0 and rh > 0
-                and rx + rw <= self.width and ry + rh <= self.height):
-            raise ValueError(
-                f'turntable_vision.roi={cfg_roi} 缩放后 {[rx, ry, rw, rh]} '
-                f'超出画面 {self.width}x{self.height}'
-            )
-        self.roi_y, self.roi_h = ry, rh
-        self.detect_roi = [rx, ry, rw, rh]
+        # 命令行 --roi 使用当前画面的像素，配置 ROI 按参考分辨率换算。
+        self.detect_roi = scale_camera_roi(turntable_cfg['roi'], (self.width, self.height))
+        self.roi_y, self.roi_h = self.detect_roi[1], self.detect_roi[3]
         if args.roi:
             x, y, w, h = args.roi
             if (x >= 0 and y >= 0 and w > 0 and h > 0
@@ -490,8 +494,11 @@ class MergeTurntableLoop:
               f'(conf={args.conf}, iou={args.iou})')
 
         # ---- 串口: 手动指定优先; 未指定 / 打开失败时自动搜索 ----
+        self.manual_step = protocol is None and getattr(args, 'manual_step', False)
         if protocol is not None:
             self.stm32 = protocol
+        elif self.manual_step:
+            self.stm32 = STM32Protocol()
         else:
             self.stm32 = None
             tried = []
@@ -547,6 +554,10 @@ class MergeTurntableLoop:
         self._materials = []
         self._raw_xyz = None
         self._material_filter = DetectionFilter(moving=True, response=args.smooth_alpha)
+        self._material_prediction = TimedKalmanFilter(
+            self._material_filter.jump_mm, TURNTABLE_PREDICTION_SEC,
+            min_samples=TURNTABLE_PREDICTION_SAMPLES)
+        self._using_prediction = False
         self._center_filter = DetectionFilter()
         self._center_filter.confirm_frames = max(self._center_filter.confirm_frames,
                                                  self.stable_frames_required)
@@ -598,8 +609,10 @@ class MergeTurntableLoop:
             return True
 
     def _auto_reconnect_serial(self):
-        if self.stm32.is_connected:
+        if self.manual_step or self.stm32.is_connected:
             return
+        with self._state_lock:
+            self._material_prediction.reset()
         now = time.time()
         if now - self._last_serial_scan < SERIAL_RESCAN_INTERVAL:
             return
@@ -640,7 +653,9 @@ class MergeTurntableLoop:
 
     def _reset_smooth(self):
         self._material_filter.reset()
+        self._material_prediction.reset()
         self._xyz_smooth = None
+        self._using_prediction = False
 
     def _mm_to_pixel(self, x, y, z):
         """mm 坐标 -> 畸变图像像素坐标 (可视化用)
@@ -732,24 +747,49 @@ class MergeTurntableLoop:
         mats = [m for m in self._materials if m['color_id'] == color]
         best, self._raw_xyz = self._pick_bottom_from(mats)
         self._xyz_smooth = self._material_filter.update(self._raw_xyz)
+        box = (best or (mats[0] if mats else {})).get('box')
+        self._using_prediction = False
+        if self.args.smooth_alpha < 1 and (self.stm32.is_connected or self.manual_step):
+            now = time.monotonic()
+            if not mats and (self._awaiting_grab_feedback or self.manual_step):
+                predicted = self._material_prediction.predict(now)
+                if (predicted is not None and all(math.isfinite(v) for v in predicted)
+                        and predicted[2] > 0 and all(-32768 <= v <= 32767 for v in predicted[:2])):
+                    self._xyz_smooth = predicted
+                    self._using_prediction = True
+            elif len(mats) == 1 and self._xyz_smooth is not None:
+                left, top, width, height = self.detect_roi
+                x1, y1, x2, y2 = box
+                if left < x1 < x2 < left + width - 1 and top < y1 < y2 < top + height - 1:
+                    self._material_prediction.observe(self._raw_xyz, now)
+                else:
+                    self._material_prediction.reset()
+            else:
+                self._material_prediction.reset()
+        else:
+            self._material_prediction.reset()
         self.last_mm = self._xyz_smooth
         self.last_dist = math.hypot(*self.last_mm[:2]) if self.last_mm is not None else 0.0
         job = self.done_count + 1
         slot = self.color_to_ring.get(color, job)
-        box = (best or (mats[0] if mats else {})).get('box')
         xy = self.last_mm[:2] if self.last_mm is not None else None
         sent = self.stm32.observe(1, job, 1, slot, xy=xy, box=box, matches=len(mats),
                                   depth_mm=self.last_mm[2] if self.last_mm is not None else None)
         if sent and xy is not None:
             self.send_count += 1
-            self._awaiting_grab_feedback = True
-        self._pub_tx('VISION_OBS(0x35)', f'job={job} slot={slot} color={color} xy={xy}', sent)
+            if not self._using_prediction:
+                self._awaiting_grab_feedback = True
+        if not sent and not self.manual_step:
+            self._material_prediction.reset()
+        source = ' predict' if self._using_prediction else ''
+        self._pub_tx('VISION_OBS(0x35)', f'job={job} slot={slot} color={color} xy={xy}{source}', sent)
 
         points = self._turntable_points()
         center_xyz = self._alignment_center(points) if len(points) == 3 else None
         center = self._center_filter.update(center_xyz[:2] if center_xyz is not None else None)
         if center is not None:
-            self.stm32.observe(1, job, 6, 0, xy=center, depth_mm=center_xyz[2])
+            center_sent = self.stm32.observe(1, job, 6, 0, xy=center, depth_mm=center_xyz[2])
+            self._pub_tx('VISION_OBS(0x35)', f'job={job} type=6 label=0 xy={center}', center_sent)
         return self.last_mm
 
     def _turntable_points(self):
@@ -787,6 +827,8 @@ class MergeTurntableLoop:
         label = f'{COLOR_NAMES[color]}({color}) [{self.done_count + 1}/{self.total_count}]'
         detail = ('waiting crane_done (0x43)' if self._awaiting_grab_feedback
                   else 'waiting for visible target and successful send')
+        if self._using_prediction:
+            detail += ' predict'
         self._stream_reason = f'{label}: {detail}'
 
     def _on_crane_done(self):
@@ -932,7 +974,7 @@ class MergeTurntableLoop:
                 self._pub_rx('crane_done (0x43) [f键强制推进]')
                 self._on_crane_done()
 
-    def run(self):
+    def run(self, keyboard=None):
         if self.seq_mode:
             seq_desc = ' -> '.join(
                 f'{COLOR_NAMES[c]}({c})->环{self.color_to_ring.get(c, "?")}'
@@ -948,10 +990,15 @@ class MergeTurntableLoop:
               f'({self.converter.cx:.1f},{self.converter.cy:.1f})px')
         print(f'✅ 三块同框后，圆心连续 {self.stable_frames_required} 帧相距 '
               f'≤ {self.max_size_mm:g} mm 时附发圆心')
-        print('流程: 0x35 报告当前物料坐标和车上槽号 → crane_done 换色，抓满 '
-              f'{self.total_count} 个后 DONE, 按 q 退出')
+        if self.manual_step:
+            print('手动预演：实时相机，串口关闭。按 c/空格推进一件，r 重置，q 退出')
+        else:
+            print('流程: 0x35 报告当前物料坐标和车上槽号 → crane_done 换色，抓满 '
+                  f'{self.total_count} 个后 DONE, 按 q 退出')
         print('-' * 60)
 
+        if self.show_window:
+            open_preview_window(PREVIEW_TITLE, self.width, self.height)
         fail = 0
         while True:
             ret, frame = self.cap.read()
@@ -978,23 +1025,20 @@ class MergeTurntableLoop:
             display = self.draw(frame)
             self._render(display)
 
-            key = self._read_key()
+            key = self._read_key(keyboard)
             if key == ord('q'):
                 break
-            elif key == ord('s'):
-                path = os.path.join(
-                    SCRIPT_DIR,
-                    f'tt_snapshot_{time.strftime("%H%M%S")}.png')
-                cv2.imwrite(path, display)
-                print(f'✅ 截图已保存: {path}')
+            elif key in (ord('s'), ord('S')):
+                save_raw_snapshot(frame, 'tt_snapshot')
             elif key == ord('r'):
                 self.reset_round()
             elif key == ord('f'):
                 self._force_advance()
-            elif key == ord('c') and not self.stm32.is_connected:
+            elif ((key == ord('c') or (self.manual_step and key == ord(' ')))
+                  and not self.stm32.is_connected):
                 if self.phase == PHASE_CRANE:
                     print('🔧 模拟收到 crane_done (串口未连接)')
-                    self._pub_rx('crane_done (0x43) [c键模拟, 串口未连接]')
+                    self._pub_rx('crane_done (0x43) [按键模拟, 串口未连接]')
                     self._on_crane_done()
             elif ord('1') <= key <= ord('6') and not self.seq_mode:
                 with self._state_lock:
@@ -1010,10 +1054,10 @@ class MergeTurntableLoop:
         if self.web is not None:
             self.web.update(display)
         if self.show_window:
-            cv2.imshow('Merge Turntable Loop: TUNE -> GRAB', display)
+            cv2.imshow(PREVIEW_TITLE, display)
 
-    def _read_key(self):
-        key = None
+    def _read_key(self, keyboard=None):
+        key = keyboard.read() if keyboard is not None else None
         if self.show_window:
             key = cv2.waitKey(1) & 0xFF
         if self.web is not None:
@@ -1063,13 +1107,15 @@ def main():
     want_web = (args.web or args.no_window or not has_gui) and args.web_port != 0
     try:
         if want_web:
-            viewer = WebViewer('Merge Turntable Loop', port=args.web_port, show_space=False)
+            viewer = WebViewer('Merge Turntable Loop', port=args.web_port,
+                               show_space=args.manual_step, max_width=PREVIEW_WIDTH, save_raw=True)
             print(f'🌐 无桌面/浏览器模式: http://<本机IP>:{viewer.port}/ '
                   f'(按钮代替 q/s/r/c/g/f/1-6)')
         tuner = MergeTurntableLoop(args, ros_pub=ros_pub)
         tuner.web = viewer
         tuner.show_window = (not args.no_window) and has_gui and not args.web
-        tuner.run()
+        with TerminalKeyboard(args.manual_step and not tuner.show_window) as keyboard:
+            tuner.run(keyboard)
     except KeyboardInterrupt:
         print('\n✅ 程序退出')
     finally:

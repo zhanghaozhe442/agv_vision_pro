@@ -18,18 +18,41 @@ import numpy as np
 import cv2
 import math
 
+from agv_vision.runtime_config import get_section
 
-# 主作业相机按采集宽度选择内参。畸变顺序为 k1, k2, p1, p2, k3。
+
+# 旧配置缺少 camera.intrinsics 时保留原标定。
 INTRINSICS = {
     640: dict(fx=746.69, fy=748.16, cx=329.57, cy=249.59,
               dist=[-0.103, 0.165, 0.0, 0.0, 0.0]),
     # 2026-12-09 采集的 2.6 mm 镜头标定，320×240。
     320: dict(fx=219.8405, fy=221.0568, cx=166.0506, cy=124.8607,
               dist=[-0.012977, -0.008466, -0.000407, -0.003271, 0.0]),
-    # 2026-12-10，原始 1920×1080 MJPG 图像，重投影 RMS 0.414881 px。
-    1920: dict(fx=793.74977778, fy=798.73463069, cx=977.50572442, cy=516.72965029,
-               dist=[0.00998814, -0.06053084, -0.00028975, 0.00019313, 0.02194419]),
+    # 主摄像头 1920×1080 原始图像标定。
+    1920: dict(fx=789.2011, fy=793.4714, cx=969.8270, cy=516.8512,
+               dist=[-0.012266, -0.020335, 0.000004, -0.000702, 0.0]),
 }
+
+
+def _load_intrinsics():
+    configured = get_section('camera')['intrinsics']
+    if not isinstance(configured, dict):
+        raise ValueError('camera.intrinsics 必须按相机宽度分组')
+    for width, overrides in configured.items():
+        if width not in INTRINSICS or not isinstance(overrides, dict):
+            raise ValueError(f'无效的 camera.intrinsics 标定宽度或参数 {width}')
+        calibration = {**INTRINSICS[width], **overrides}
+        values = [calibration[key] for key in ('fx', 'fy', 'cx', 'cy')]
+        dist = calibration['dist']
+        if (not isinstance(dist, (tuple, list)) or len(dist) != 5
+                or any(type(value) not in (int, float) or not math.isfinite(value)
+                       for value in [*values, *dist])
+                or values[0] <= 0 or values[1] <= 0):
+            raise ValueError(f'camera.intrinsics.{width} 需要有效内参和五项畸变系数')
+        INTRINSICS[width] = calibration
+
+
+_load_intrinsics()
 
 
 def calibration_pixel_scale(width):

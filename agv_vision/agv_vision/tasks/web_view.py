@@ -12,14 +12,44 @@
 页面同时提供 /snapshot.jpg 与 /key?k=q 接口, 便于脚本/curl 调用。
 """
 
+from datetime import datetime
 import os
+import select
 import sys
+import termios
 import threading
 import time
+import tty
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlsplit
 
 import cv2
+
+from agv_vision.paths import snapshot_dir
+
+
+PREVIEW_WIDTH = 640
+
+
+def open_preview_window(title, width, height):
+    preview_width = min(PREVIEW_WIDTH, width)
+    cv2.namedWindow(title, cv2.WINDOW_NORMAL)
+    cv2.resizeWindow(title, preview_width, max(1, round(height * preview_width / width)))
+
+
+def save_raw_snapshot(frame, prefix):
+    directory = snapshot_dir()
+    stamp = datetime.now().strftime('%Y%m%d_%H%M%S_%f')
+    path = directory / f'{prefix}_{stamp}.png'
+    try:
+        directory.mkdir(parents=True, exist_ok=True)
+        if not cv2.imwrite(str(path), frame):
+            raise OSError('OpenCV 写入失败')
+    except (OSError, cv2.error) as exc:
+        print(f'❌ 原图保存失败: {path} ({exc})', flush=True)
+    else:
+        print(f'✅ 原图已保存: {path}', flush=True)
+
 
 _PAGE = """<!doctype html>
 <html lang="zh-CN"><head><meta charset="utf-8">
@@ -28,8 +58,8 @@ _PAGE = """<!doctype html>
 <style>
   body{margin:0;background:#111;color:#ddd;font-family:system-ui,sans-serif}
   header{padding:8px 12px;font-size:15px;color:#4fc3f7}
-  img{display:block;width:100%;max-width:1280px;margin:0 auto;background:#000}
-  .bar{max-width:1280px;margin:8px auto;padding:0 12px;display:flex;
+  img{display:block;width:100%;max-width:__MAX_WIDTH__px;margin:0 auto;background:#000}
+  .bar{max-width:__MAX_WIDTH__px;margin:8px auto;padding:0 12px;display:flex;
        flex-wrap:wrap;gap:8px;align-items:center}
   button{background:#263238;color:#e0e0e0;border:1px solid #455a64;
          border-radius:6px;padding:9px 14px;font-size:14px;cursor:pointer}
@@ -40,7 +70,7 @@ _PAGE = """<!doctype html>
 <img id="video" src="/stream.mjpg" alt="waiting for frame">
 <div class="bar">
   <button onclick="press('q')">q 退出</button>
-  <button onclick="press('s')">s 截图</button>
+  __SAVE_BUTTON__
   <button onclick="press('r')">r 重置</button>
   <button onclick="press('c')">c 模拟完成</button>
   __SPACE_BUTTON__
@@ -52,11 +82,17 @@ _PAGE = """<!doctype html>
   <button onclick="press('4')">4</button>
   <button onclick="press('5')">5</button>
   <button onclick="press('6')">6</button>
-  <a href="/snapshot.jpg" target="_blank"><button>保存当前帧</button></a>
+  __SNAPSHOT_LINK__
 </div>
 <div class="hint">画面为实时 MJPEG。按钮等同于在脚本窗口按对应键。</div>
 <script>
 function press(k){fetch('/key?k='+encodeURIComponent(k)).catch(function(){});}
+var saveRaw=document.getElementById('save-raw');
+if(saveRaw){document.addEventListener('keydown',function(e){
+  if(!e.repeat && !e.ctrlKey && !e.metaKey && !e.altKey && e.key.toLowerCase()==='s'){
+    saveRaw.click();
+  }
+});}
 var v=document.getElementById('video');
 v.onerror=function(){setTimeout(function(){v.src='/stream.mjpg?t='+Date.now();},1000);};
 setInterval(function(){fetch('/status').then(function(r){return r.json();})
@@ -64,6 +100,48 @@ setInterval(function(){fetch('/status').then(function(r){return r.json();})
     'frames='+s.frames+'  last='+s.age_sec.toFixed(1)+'s';}).catch(function(){});},2000);
 </script></body></html>
 """
+
+
+class TerminalKeyboard:
+    """无窗口模式从当前终端读取单键，离开时恢复终端设置。"""
+
+    def __init__(self, enabled):
+        self.enabled = enabled
+        self.fd = None
+        self.saved = None
+
+    def __enter__(self):
+        if not self.enabled:
+            return self
+        if not sys.stdin.isatty():
+            print('ℹ️  标准输入不是终端，按键不可用；SSH 交互请使用 ssh -t，Ctrl+C 退出')
+            return self
+        try:
+            self.fd = sys.stdin.fileno()
+            self.saved = termios.tcgetattr(self.fd)
+            tty.setcbreak(self.fd)  # 保留 Ctrl+C 信号，不等待回车。
+        except (OSError, ValueError, termios.error) as exc:
+            self.__exit__(None, None, None)
+            print(f'⚠️  终端按键初始化失败: {exc}；可用 Ctrl+C 退出')
+        return self
+
+    def read(self):
+        if self.fd is None:
+            return -1
+        ready, _, _ = select.select([self.fd], [], [], 0)
+        if not ready:
+            return -1
+        key = os.read(self.fd, 1)
+        return key[0] if key else -1
+
+    def __exit__(self, *_):
+        if self.saved is not None:
+            try:
+                termios.tcsetattr(self.fd, termios.TCSADRAIN, self.saved)
+            except (OSError, termios.error):
+                pass
+        self.fd = None
+        self.saved = None
 
 
 def display_available():
@@ -105,11 +183,14 @@ class WebViewer:
     """后台线程提供 MJPEG 页面, 主循环只需 update()/get_key()。"""
 
     def __init__(self, title='AGV Vision', host='0.0.0.0', port=8080,
-                 quality=80, fps=20.0, *, show_space=True):
+                 quality=80, fps=20.0, *, show_space=True,
+                 max_width=1280, save_raw=False):
         self.title = title
         self.quality = int(quality)
         self.fps = max(1.0, float(fps))
         self.show_space = show_space
+        self.max_width = max_width
+        self.save_raw = save_raw
         self.host = host
         self.port = int(port)
         self._cond = threading.Condition()
@@ -196,7 +277,16 @@ class WebViewer:
     def _make_handler(self):
         viewer = self
         space_button = """<button onclick="press(' ')">空格 强制</button>"""
+        if self.save_raw:
+            save_button = """<button id="save-raw" onclick="press('s')">s 保存原图</button>"""
+            snapshot_link = ''
+        else:
+            save_button = """<button onclick="press('s')">s 截图</button>"""
+            snapshot_link = '<a href="/snapshot.jpg" target="_blank"><button>保存当前帧</button></a>'
         page = (_PAGE.replace('__TITLE__', viewer.title)
+                .replace('__MAX_WIDTH__', str(viewer.max_width))
+                .replace('__SAVE_BUTTON__', save_button)
+                .replace('__SNAPSHOT_LINK__', snapshot_link)
                 .replace('__SPACE_BUTTON__', space_button if viewer.show_space else '')
                 .encode('utf-8'))
 

@@ -21,7 +21,7 @@ SSH 登录时可直接查看检测画面与控制阶段状态。
 
 按键:
     q        退出
-    s        截图
+    s        保存原始分辨率 PNG（无框、无文字），默认存到当前目录
     c/空格   串口未连接时: 模拟收到 crane_done (推进流程)
     r        从放置阶段环1重新开始
 """
@@ -29,17 +29,18 @@ SSH 登录时可直接查看检测画面与控制阶段状态。
 import argparse
 import math
 import os
-import select
+from pathlib import Path
 import sys
-import termios
-import tty
 import time
+
+# 直接运行脚本时，优先从同一份源码加载 agv_vision。
+if __package__ in (None, ''):
+    sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
 import cv2
 import numpy as np
 
 from agv_vision.paths import package_share, snapshot_dir, yolo_model_path
-SCRIPT_DIR = str(snapshot_dir())
 PROJECT_DIR = str(package_share())
 
 from agv_vision.ring_detector import RingDetector
@@ -48,10 +49,15 @@ from agv_vision.ring_digit_reader import RingDigitReader
 from agv_vision.numbered_ring_tracker import NumberedRingTracker
 from agv_vision.async_ring_identifier import AsyncRingIdentifier, identify_placed_materials
 from agv_vision.material_detector import create_material_detector
-from agv_vision.camera_modes import MAIN_CAMERA_SIZES
+from agv_vision.camera_modes import DEFAULT_MAIN_CAMERA_RES, MAIN_CAMERA_SIZES
 from agv_vision.coord_converter import CoordConverter, INTRINSICS, calibration_pixel_scale
 from agv_vision.detection_filter import DetectionFilter, RingYawFilter, KalmanFilter
-from agv_vision.tasks.web_view import WebViewer, display_available
+from agv_vision.tasks.ring_centering import CENTER_RING, RingCentering
+from agv_vision.tasks.target_prediction import TimedKalmanFilter
+from agv_vision.tasks.web_view import (
+    PREVIEW_WIDTH, TerminalKeyboard, WebViewer, display_available,
+    open_preview_window, save_raw_snapshot,
+)
 from agv_vision.tasks.ring_protocol import RingSTM32Protocol as STM32Protocol
 
 from agv_vision.tasks.camera_utils import (
@@ -67,6 +73,8 @@ GRAB_ORDER = (1, 2, 3)      # 未指定任务时的默认抓回顺序；实际�
 
 SERIAL_RESCAN_INTERVAL = 2.0
 SLOT_COLORS = {1: (0, 0, 255), 2: (0, 255, 0), 3: (255, 0, 0)}
+CAMERA_FPS = 30
+GRAB_PREDICTION_SEC = 0.5
 
 
 PHASE_PLACE = 'place'
@@ -83,8 +91,10 @@ def parse_args(argv):
                    help='串口设备, 如 /dev/ttyUSB0 (省略则自动搜索)')
     p.add_argument('--port', dest='port_opt', default=None,
                    help='串口设备 (同位置参数)')
-    p.add_argument('--res', type=int, choices=MAIN_CAMERA_SIZES, default=640,
-                   help='分辨率 (默认640)')
+    p.add_argument('--manual-step', action='store_true',
+                   help='实时相机手动预演，按 c/空格推进，禁用串口')
+    p.add_argument('--res', type=int, choices=MAIN_CAMERA_SIZES, default=DEFAULT_MAIN_CAMERA_RES,
+                   help='分辨率宽度 (配置默认 %(default)s)')
     p.add_argument('--timeout', type=float, default=0.0,
                    help='首次成功发送当前件坐标后等待 crane_done 的超时秒数, '
                         '0=不限 (默认0)')
@@ -125,7 +135,7 @@ def parse_args(argv):
     p.add_argument('--hough-scale', type=float, default=0.5,
                    help='Hough圆检测缩放比例，0.5=320x240提速约5倍 (默认 %(default)s)')
     p.add_argument('--model', default=yolo_model_path(),
-                   help='抓取物体的 YOLO ONNX 模型路径')
+                   help='抓取物体的 YOLO ONNX 或 TensorRT engine 模型路径')
     p.add_argument('--conf', type=float, default=0.25,
                    help='YOLO 置信度阈值 (默认0.25)')
     p.add_argument('--iou', type=float, default=0.45,
@@ -152,6 +162,8 @@ def parse_args(argv):
                                        or sorted(args.grab_colors) != sorted(args.colors)):
         p.error('--grab-colors 必须与 --colors 包含相同的三个物料')
     args.port = args.port or args.port_opt
+    if args.manual_step and args.port:
+        p.error('--manual-step 与串口参数不能同时使用')
     scale = calibration_pixel_scale(args.res)
     if args.min_radius is None:
         args.min_radius = max(6, int(20 * scale))
@@ -160,48 +172,6 @@ def parse_args(argv):
     if args.min_dist is None:
         args.min_dist = max(8, int(30 * scale))
     return args
-
-
-class TerminalKeyboard:
-    """无窗口模式从当前终端读取单键，离开时恢复终端设置。"""
-
-    def __init__(self, enabled):
-        self.enabled = enabled
-        self.fd = None
-        self.saved = None
-
-    def __enter__(self):
-        if not self.enabled:
-            return self
-        if not sys.stdin.isatty():
-            print('ℹ️  标准输入不是终端，按键不可用；SSH 交互请使用 ssh -t，Ctrl+C 退出')
-            return self
-        try:
-            self.fd = sys.stdin.fileno()
-            self.saved = termios.tcgetattr(self.fd)
-            tty.setcbreak(self.fd)  # 保留 Ctrl+C 信号，不等待回车。
-        except (OSError, ValueError, termios.error) as exc:
-            self.__exit__(None, None, None)
-            print(f'⚠️  终端按键初始化失败: {exc}；可用 Ctrl+C 退出')
-        return self
-
-    def read(self):
-        if self.fd is None:
-            return -1
-        ready, _, _ = select.select([self.fd], [], [], 0)
-        if not ready:
-            return -1
-        key = os.read(self.fd, 1)
-        return key[0] if key else -1
-
-    def __exit__(self, *_):
-        if self.saved is not None:
-            try:
-                termios.tcsetattr(self.fd, termios.TCSADRAIN, self.saved)
-            except (OSError, termios.error):
-                pass
-        self.fd = None
-        self.saved = None
 
 
 def usb_serial_devices():
@@ -320,6 +290,10 @@ class RingPlaceGrabTest:
         self.web = None
         self.yaw_filter = RingYawFilter()
         self.target_filter = DetectionFilter()
+        self.centering = RingCentering()
+        self.grab_filter = DetectionFilter(response=1)
+        self.grab_kalman = TimedKalmanFilter(
+            self.grab_filter.jump_mm, GRAB_PREDICTION_SEC, nominal_fps=CAMERA_FPS)
 
         # 阶段: 放完本批三个任务色，再按本批任务色顺序逐一抓回。
         self.phase = PHASE_PLACE
@@ -362,7 +336,7 @@ class RingPlaceGrabTest:
                 )
             # 尽量开启 MJPG 与 30FPS 最小缓冲，避免 USB2.0 YUYV 限制在 ~15FPS
             self.cap.set(cv2.CAP_PROP_FOURCC, cv2.VideoWriter_fourcc(*'MJPG'))
-            self.cap.set(cv2.CAP_PROP_FPS, 30)
+            self.cap.set(cv2.CAP_PROP_FPS, CAMERA_FPS)
             self.cap.set(cv2.CAP_PROP_BUFFERSIZE, 1)
             self.width, self.height = set_camera_resolution(
                 self.cap, *MAIN_CAMERA_SIZES[args.res]
@@ -399,6 +373,7 @@ class RingPlaceGrabTest:
             model_path=args.model, conf=args.conf, iou=args.iou,
             center_x=self.converter.cx, center_y=self.converter.cy,
         )
+        self.material_detector.max_area = math.inf
 
         self.digit_reader = None
         self.identity_worker = None
@@ -429,7 +404,11 @@ class RingPlaceGrabTest:
                 lost_frames=8, ghost_frames=30,
             )
 
-        self.stm32 = protocol if protocol is not None else connect_serial(args.port)
+        self.manual_step = protocol is None and getattr(args, 'manual_step', False)
+        if self.manual_step:
+            self.stm32 = STM32Protocol()
+        else:
+            self.stm32 = protocol if protocol is not None else connect_serial(args.port)
         self.stm32.on_rx_data = self._on_rx
 
     def _ros_log(self, text):
@@ -477,8 +456,7 @@ class RingPlaceGrabTest:
         labels = {(t['cx'], t['cy']): str(t['slot_id']) for t in tracked}
         self._slot_labels = [labels.get((float(x), float(y)), '?') for x, y in centers]
         for t in tracked:
-            self._slot_px[t['slot_id']] = (int(round(t['cx'])),
-                                           int(round(t['cy'])))
+            self._slot_px[t['slot_id']] = (t['cx'], t['cy'])
             mm = self.converter.ring_offset_to_mm(
                 t['cx'] - self.detector.center_x,
                 t['cy'] - self.detector.center_y,
@@ -504,27 +482,27 @@ class RingPlaceGrabTest:
         if worker is not None:
             worker.close()
 
-    def _stream_place_target(self, result, slot_mm):
-        target = self.target_filter.update(slot_mm.get(self.target_ring))
+    def _stream_place_target(self, result, slot_mm, ring):
+        target = self.target_filter.update(slot_mm.get(ring))
         yaw = self.yaw_filter.update(result)
         self.last_mm = target
-        self._reason = f'ring{self.target_ring} 0x35 observation={target}'
+        self._reason = f'ring{ring} 0x35 observation={target}'
         identity = getattr(self, 'identity', None)
         if identity is not None:
             rois = identity.rois
-        elif self.target_ring in self._slot_px:
-            x, y = self._slot_px[self.target_ring]
+        elif ring in self._slot_px:
+            x, y = self._slot_px[ring]
             radius = result.get('min_radius', self.args.min_radius)
-            rois = [{'label': str(self.target_ring), 'box': (x - radius, y - radius, x + radius, y + radius)}]
+            rois = [{'label': str(ring), 'box': (x - radius, y - radius, x + radius, y + radius)}]
         else:
             rois = ()
         sent = self.stm32.observe_ring(
-            2, self.place_idx + 1, self.target_ring, target, yaw, rois,
-            depth_mm=getattr(self, '_slot_depths', {}).get(self.target_ring),
+            2, self.place_idx + 1, ring, target, yaw, rois,
+            depth_mm=getattr(self, '_slot_depths', {}).get(ring),
             reference_px=(self.detector.center_x, self.detector.center_y))
         if sent and target is not None:
             self.cc_count += 1
-            self._ros_log(f'TX 0x35 job={self.place_idx + 1} ring={self.target_ring} xy={target} yaw={yaw:.2f}')
+            self._ros_log(f'TX 0x35 job={self.place_idx + 1} ring={ring} xy={target} yaw={yaw:.2f}')
             return True
         return False
 
@@ -545,7 +523,18 @@ class RingPlaceGrabTest:
         """按任务顺序发送当前放置目标并等待 0x43。"""
         if self._consume_step_done('放置'):
             return
-        target_sent = self._stream_place_target(result, slot_mm)
+        centering = self.place_idx == 0 and self.centering.active
+        ring = CENTER_RING if centering else self.target_ring
+        target_sent = self._stream_place_target(result, slot_mm, ring)
+
+        if centering:
+            point = self._slot_px.get(ring) if target_sent else None
+            reference = (self.detector.center_x, self.detector.center_y)
+            self._reason = self.centering.update(self.stm32.frame_seq, point, reference)
+            self.stm32.is_crane_done = False
+            if not self.centering.active and ring != self.target_ring:
+                self.target_filter.reset()
+            return
 
         if not self._waiting_done and target_sent:
             self._waiting_done = True
@@ -562,6 +551,11 @@ class RingPlaceGrabTest:
                 and math.isfinite(float(item.get('conf', 0.0)))
                 and float(item.get('conf', 0.0)) >= self.args.conf]
 
+    @staticmethod
+    def _valid_grab_xyz(xyz):
+        return (xyz is not None and len(xyz) == 3 and np.isfinite(xyz).all()
+                and xyz[2] > 0 and all(-32768 <= value <= 32767 for value in xyz[:2]))
+
     def _grab_material(self, frame, color, candidates):
         if len(candidates) != 1:
             self._reason = f'color {color}: waiting for one valid material ({len(candidates)} visible)'
@@ -573,8 +567,7 @@ class RingPlaceGrabTest:
             self._reason = f'color {color}: clipped/invalid box'
             return None
         xyz = self.material_detector.box_width_to_mm(box, self.converter)
-        if (xyz is None or len(xyz) != 3 or not np.isfinite(xyz).all() or xyz[2] <= 0
-                or any(not -32768 <= value <= 32767 for value in xyz[:2])):
+        if not self._valid_grab_xyz(xyz):
             self._reason = f'color {color}: invalid material coordinates'
             return None
         return box, xyz
@@ -589,18 +582,33 @@ class RingPlaceGrabTest:
         color = self.ring_colors[self.target_ring]
         candidates = self._grab_candidates(color)
         target = self._grab_material(frame, color, candidates)
-        xyz = self.target_filter.update(target[1] if target is not None else None)
+        now = time.monotonic()
+        if self.grab_kalman.expired(now):
+            self.grab_filter.reset()
+            self.grab_kalman.reset()
+        measurement = self.grab_filter.update(target[1] if target is not None else None)
+        xyz = None
+        if measurement is not None:
+            xyz = self.grab_kalman.observe(measurement, now)
+        elif len(candidates) > 1:
+            self.grab_kalman.reset()
+        elif target is None and (self._waiting_done or self.manual_step):
+            xyz = self.grab_kalman.predict(now)
+        if not self._valid_grab_xyz(xyz):
+            xyz = None
+        predicted = measurement is None and xyz is not None
         xy = xyz[:2] if xyz is not None else None
-        box = candidates[0].get('box') if candidates else None
+        box = candidates[0].get('box') if candidates and not predicted else None
         slot = self.grab_idx + 1
         sent = self.stm32.observe(3, slot, 3, slot, xy=xy, box=box,
                                   matches=len(candidates), depth_mm=xyz[2] if xyz is not None else None)
         if xy is not None:
             self.last_mm = xy
-            self._reason = f'color {color} 0x35 ({xy[0]:.1f},{xy[1]:.1f})mm'
+            source = ' predict' if predicted else ''
+            self._reason = f'color {color} 0x35{source} ({xy[0]:.1f},{xy[1]:.1f})mm'
             if sent:
-                self._ros_log(f'TX 0x35 job={self.grab_idx + 1} slot={slot} color={color} xy={xy}')
-                if not self._waiting_done:
+                self._ros_log(f'TX 0x35 job={self.grab_idx + 1} slot={slot} color={color} xy={xy}{source}')
+                if not predicted and not self._waiting_done:
                     self._waiting_done = True
                     self._send_t0 = time.time()
                     print(f'✅ [抓取] 物理环{self.target_ring} 坐标已发送，等待0x43')
@@ -616,7 +624,7 @@ class RingPlaceGrabTest:
                 self.phase = PHASE_DONE
 
     def _on_step_done(self, tag):
-        """收到0x43才推进下标；放置和抓回分别遵循各自配置的环位顺序。"""
+        """推进当前件；放置和抓回遵循各自配置的环位顺序。"""
         self.stm32.is_crane_done = False
         self._waiting_done = False
         self._send_t0 = None
@@ -652,7 +660,16 @@ class RingPlaceGrabTest:
 
         self._reset_ring_state()
         self._reason = f'{tag} done, switch to ring{self.target_ring}'
-        print(f'➡️  [{tag}] 切换到物理环{self.target_ring}，发送当前目标坐标并等待0x43')
+        next_step = '等待手动推进' if self.manual_step else '发送当前目标坐标并等待0x43'
+        print(f'➡️  [{tag}] 切换到物理环{self.target_ring}，{next_step}')
+
+    def simulate_done(self):
+        if self.phase in (PHASE_PLACE, PHASE_GRAB):
+            tag = '放置' if self.phase == PHASE_PLACE else '抓取'
+            message = f'手动推进 {tag} 环{self.target_ring}'
+            print(message)
+            self._ros_log(message)
+            self._on_step_done(tag)
 
     def _reset_ring_state(self):
         self._display_tracks = []
@@ -660,6 +677,8 @@ class RingPlaceGrabTest:
         self.detector.reset_stability()
         self.yaw_filter.reset()
         self.target_filter.reset()
+        self.grab_filter.reset()
+        self.grab_kalman.reset()
         self._waiting_done = False
         self._send_t0 = None
         self.last_mm = None
@@ -675,9 +694,10 @@ class RingPlaceGrabTest:
         self.stm32.is_crane_done = False
         self.slot_tracker.reset()
         self._reset_ring_state()
+        self.centering.reset()
         self._last_result, self._last_slots = {}, {}
-        self._reason = 'restart: waiting for target ring'
-        print('🔄 重新开始: 等待目标环')
+        self._reason = 'restart: centering ring2'
+        print('🔄 重新开始: 先对中 2 号环')
 
     def step_frame(self, frame, frame_seq=None):
         """本文件负责整段粗加工放置与抓回，以及超时/完成判定。"""
@@ -700,7 +720,7 @@ class RingPlaceGrabTest:
     # ---------------- 串口自动重连 ----------------
 
     def _auto_reconnect_serial(self):
-        if self.stm32.is_connected:
+        if self.manual_step or self.stm32.is_connected:
             return
         now = time.time()
         if now - self._last_serial_scan < SERIAL_RESCAN_INTERVAL:
@@ -779,8 +799,10 @@ class RingPlaceGrabTest:
         tag = {'place': 'PLACE 0x35', 'grab': 'GRAB 0x35', 'done': 'DONE'}[self.phase]
         color = {'place': (0, 255, 255), 'grab': (255, 0, 255),
                  'done': (0, 255, 0)}[self.phase]
+        centering = self.phase == PHASE_PLACE and self.place_idx == 0 and self.centering.active
+        ring = CENTER_RING if centering else self.target_ring
         cv2.putText(display,
-                    f'[{tag}] ring={self.target_ring} '
+                    f'[{tag}] ring={ring} '
                     f'placed={self.place_count} grabbed={self.grab_count}',
                     (10, 22), cv2.FONT_HERSHEY_SIMPLEX, 0.55, color, 2)
 
@@ -817,12 +839,14 @@ class RingPlaceGrabTest:
         print(f'✅ 放置顺序: {self.place_order} | '
               f'抓取物理环位: {self.grab_order}，环号模式={self.args.ring_id_mode} '
               f'(radius {self.args.min_radius}-{self.args.max_radius})')
-        print('放置和抓回均使用 0x35，收到 0x43 推进当前件')
-        headless = getattr(self.args, 'headless', not os.environ.get('DISPLAY'))
-        if headless:
-            print('✅ 无窗口模式：终端直接按 c/空格 模拟完成，r 重置，s 截图，q/Ctrl+C 退出')
+        if self.manual_step:
+            print('手动预演：实时相机，串口关闭。按 c/空格推进一件，r 重置，q 退出')
         else:
-            print('等 crane_done 推进 i, 按 q 退出, 按 r 重新开始')
+            print('放置和抓回均使用 0x35，收到 0x43 推进当前件')
+        headless = getattr(self.args, 'headless', not os.environ.get('DISPLAY'))
+        if headless and not self.manual_step:
+            print('无窗口模式：串口断开时 c/空格模拟完成，r 重置，q/Ctrl+C 退出')
+        print(f'按 s 保存无标记原图，目录：{snapshot_dir()}')
         print('-' * 60)
 
         self._reason = 'waiting for target ring'
@@ -832,6 +856,9 @@ class RingPlaceGrabTest:
         fps_frames = 0
         fps_val = 0.0
         try:
+            window = 'Ring Place+Grab (0x35)'
+            if not headless:
+                open_preview_window(window, self.width, self.height)
             with TerminalKeyboard(headless) as keyboard:
                 fail = 0
                 while True:
@@ -869,7 +896,7 @@ class RingPlaceGrabTest:
                             last_status = now
                     else:
                         display = self.draw(frame, result, slot_mm)
-                        cv2.imshow('Ring Place+Grab (0x35)', display)
+                        cv2.imshow(window, display)
                         key = cv2.waitKey(1) & 0xFF
                     if self.web is not None:
                         if display is None:
@@ -880,25 +907,12 @@ class RingPlaceGrabTest:
                             key = ord(web_key)
                     if key == ord('q'):
                         break
-                    elif key == ord('s'):
-                        path = os.path.join(
-                            SCRIPT_DIR,
-                            f'ring_place_grab_{time.strftime("%H%M%S")}.png')
-                        if display is None:
-                            display = self.draw(frame, result, slot_mm)
-                        if cv2.imwrite(path, display):
-                            print(f'✅ 截图已保存: {path}')
-                        else:
-                            print(f'❌ 截图保存失败: {path}')
+                    elif key in (ord('s'), ord('S')):
+                        save_raw_snapshot(frame, 'ring_place_grab')
                     elif key == ord('r'):
                         self.restart()
                     elif key in (ord('c'), ord(' ')) and not self.stm32.is_connected:
-                        if self.phase in (PHASE_PLACE, PHASE_GRAB):
-                            tag = '放置' if self.phase == PHASE_PLACE else '抓取'
-                            print(f'🔧 模拟收到 crane_done ({tag} 环'
-                                  f'{self.target_ring})')
-                            self.stm32.is_crane_done = True
-                            self._on_step_done(tag)
+                        self.simulate_done()
 
         finally:
             self.cap.release()
@@ -927,7 +941,8 @@ def main():
     try:
         if args.headless and args.web_port != 0:
             viewer = WebViewer('Ring Place+Grab',
-                               host=args.web_host, port=args.web_port)
+                               host=args.web_host, port=args.web_port,
+                               max_width=PREVIEW_WIDTH, save_raw=True)
             print(f'🌐 浏览器画面: http://<本机IP>:{viewer.port}/ '
                   f'(按钮代替 q/s/r/c/空格)')
         flow = RingPlaceGrabTest(args, ros_pub=ros_pub)

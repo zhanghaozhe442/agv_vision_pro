@@ -89,11 +89,13 @@ class StackPlaceLogicTest(unittest.TestCase):
                 with self.assertRaises(SystemExit):
                     self.args(extra=('--order-colors', *order))
 
-    def flow(self, slots=(4, 1, 3), extra=(), *, confirm_frames=1):
+    def flow(self, slots=(4, 1, 3), extra=(), *, confirm_frames=1, start_aligned=True):
         protocol = StackSTM32Protocol()
         protocol._connected = True
         protocol._serial = Mock(is_open=True, write=Mock(side_effect=len))
         flow = StackPlaceFlow(self.args(slots, extra), protocol, emit=Mock())
+        if start_aligned:
+            flow.phase = 'SEND'
         if confirm_frames is not None:
             flow.target_filter.confirm_frames = confirm_frames
         return flow, protocol
@@ -108,6 +110,34 @@ class StackPlaceLogicTest(unittest.TestCase):
     def frames(self, protocol, visible_only=True):
         frames = [bytes(c.args[0]) for c in protocol._serial.write.call_args_list]
         return [frame for frame in frames if frame[4] & 1] if visible_only else frames
+
+    def test_centers_ring_two_base_then_sends_ring_one_base(self):
+        flow, protocol = self.flow(start_aligned=False)
+        cx, cy = flow.alignment_center
+        self.assertEqual(flow.detection_color, 3)
+
+        for seq, offset, count in ((251, (0, 6), 0), (252, (5, -5), 1),
+                                   (252, (5, -5), 1), (253, None, 0),
+                                   (254, (0, 0), 1), (255, (0, 0), 2), (256, (0, 0), 3)):
+            protocol.is_crane_done = True
+            candidates = self.candidate()
+            if offset is not None:
+                dx, dy = offset
+                candidates.append((dict(color_id=3, cx=cx + dx, cy=cy + dy), (dx, dy, 375.0)))
+            flow.step(candidates, frame_seq=seq)
+            frame = self.frames(protocol, visible_only=False)[-1]
+            self.assertEqual(self.payload(frame)[0:4],
+                             (seq & 0xff, 1, 0x40 if offset is None else 0x41, 3))
+            self.assertEqual(flow.centering.frames, count)
+            self.assertFalse(protocol.is_crane_done)
+            self.assertIsNone(flow.sent_at)
+            self.assertEqual(flow.place_count, 0)
+
+        self.assertEqual(flow.phase, 'SEND')
+        self.assertEqual(flow.detection_color, 1)
+        flow.step(self.candidate(), frame_seq=257)
+        self.assertEqual(self.payload(self.frames(protocol)[-1])[0:6], (1, 1, 0x41, 2, 12, -50))
+        self.assertEqual(flow.phase, 'WAIT_DONE')
 
     def test_0x35_uses_label_and_job_with_invisible_then_filtered_coordinates(self):
         flow, protocol = self.flow(confirm_frames=None)
@@ -131,7 +161,7 @@ class StackPlaceLogicTest(unittest.TestCase):
         self.assertEqual(self.payload(missed), (2, 1, 0x40, 2, 0, 0, 0, 5, 0))
         self.assertEqual(flow.phase, 'WAIT_DONE')
 
-    def test_first_target_away_from_reference_deadzone_accepts_completion(self):
+    def test_after_alignment_first_target_away_from_deadzone_accepts_completion(self):
         flow, protocol = self.flow()
         flow.step(self.candidate(x=300.))
         self.assertEqual(flow.phase, 'WAIT_DONE')
@@ -191,6 +221,7 @@ class StackPlaceLogicTest(unittest.TestCase):
         logs = []
         flow = StackPlaceFlow(args, DryRunProtocol(),
                              emit=Mock(), serial_log=logs.append)
+        flow.phase = 'SEND'
         for _ in range(3):
             flow.step(self.candidate())
         self.assertEqual(flow.phase, 'WAIT_DONE')

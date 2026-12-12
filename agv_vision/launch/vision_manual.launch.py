@@ -24,7 +24,7 @@ _LAUNCH_ROOT = str(Path(__file__).resolve().parents[1])
 if _LAUNCH_ROOT not in sys.path:
     sys.path.insert(0, _LAUNCH_ROOT)
 
-from agv_vision.camera_modes import DEFAULT_MAIN_CAMERA_RES, MAIN_CAMERA_SIZES
+from agv_vision.camera_modes import MAIN_CAMERA_SIZES
 from agv_vision.runtime_config import load_runtime_config
 from agv_vision.imu_launch import imu_arguments, imu_bridge_parameters, imu_nodes
 
@@ -109,6 +109,7 @@ def _launch_setup(context):
     source_dir = Path(
         LaunchConfiguration('source_dir').perform(context)
     ).expanduser().resolve()
+    cfg = load_runtime_config(source_dir)
     serial_port = LaunchConfiguration('serial_port').perform(context)
     baud_rate = int(LaunchConfiguration('baud_rate').perform(context))
     imu_params = imu_bridge_parameters(context, source_dir)
@@ -117,7 +118,10 @@ def _launch_setup(context):
         text = str(value).lower() if isinstance(value, bool) else str(value)
         imu_args.extend(['-p', f'{key}:={text}'])
     camera_index = int(LaunchConfiguration('main_camera_index').perform(context))
-    main_camera_res = int(LaunchConfiguration('main_camera_res').perform(context))
+    resolution_override = LaunchConfiguration('main_camera_res').perform(context)
+    main_camera_res = int(resolution_override) if resolution_override else cfg['camera']['main_camera_res']
+    if type(main_camera_res) is not int or main_camera_res not in MAIN_CAMERA_SIZES:
+        raise ValueError(f'camera.main_camera_res 必须是 {tuple(MAIN_CAMERA_SIZES)} 中的整数')
     qr_camera_index = int(LaunchConfiguration('qr_camera_index').perform(context))
     use_qr_camera = _as_bool(
         LaunchConfiguration('use_qr_camera').perform(context))
@@ -142,7 +146,6 @@ def _launch_setup(context):
     obstacle_args = ['--params-file', obstacle_config, '-p', f'start_area:={obstacle_area}']
     if obstacle_model:
         obstacle_args.extend(['-p', f'model_path:={json.dumps(obstacle_model)}'])
-    cfg = load_runtime_config(source_dir)
     ring_defaults = dict(cfg['ring_vision'])
     ring_defaults.update(cfg['ring_shift'])
     ring_params = {}
@@ -376,9 +379,9 @@ def generate_launch_description():
             'main_camera_index', default_value='0',
             description='主摄像头索引'),
         DeclareLaunchArgument(
-            'main_camera_res', default_value=str(DEFAULT_MAIN_CAMERA_RES),
-            choices=[str(width) for width in MAIN_CAMERA_SIZES],
-            description='主相机与作业标定分辨率宽度，默认 1920×1080'),
+            'main_camera_res', default_value='',
+            choices=['', *(str(width) for width in MAIN_CAMERA_SIZES)],
+            description='主相机与作业标定分辨率宽度，留空时使用配置文件 camera.main_camera_res'),
         DeclareLaunchArgument('enable_web_preview', default_value='true',
                              description='随主流程启动 8080 端口的网页预览'),
         DeclareLaunchArgument(

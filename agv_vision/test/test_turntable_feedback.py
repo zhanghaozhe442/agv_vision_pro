@@ -154,6 +154,7 @@ class TurntableFeedbackTests(unittest.TestCase):
 
     def test_circle_requires_stable_triplet_and_uses_the_material_frame_number(self):
         triplet = self.materials_around(40, 130)
+        self.flow.ros_pub = Mock()
         self.flow.detector.detect_all.side_effect = [
             triplet, triplet, triplet[:2], triplet, triplet, triplet,
         ]
@@ -163,6 +164,11 @@ class TurntableFeedbackTests(unittest.TestCase):
         self.assertEqual(len(observations), 7)
         self.assertEqual(observations[-2][:4], (2, 1, 0x11, 3))
         self.assertEqual(observations[-1], (2, 1, 0x61, 0, 40, 130, 0, 1, 0))
+        center_logs = [call.args[0] for call in self.flow.ros_pub.publish.call_args_list
+                       if 'type=6' in call.args[0]]
+        self.assertEqual(center_logs, [
+            'TX VISION_OBS(0x35) job=1 type=6 label=0 xy=(40.0, 130.0) -> SENT',
+        ])
 
     def test_alignment_reads_maxsize_from_runtime_config(self):
         with TemporaryDirectory() as temp:

@@ -18,7 +18,7 @@ class RingPlacementObservationTests(unittest.TestCase):
     def make_flow(self, flow_type):
         args = ring_place_grab.parse_args([
             '--colors', '4', '1', '2', '--positions', '3', '1', '2',
-            '--ring-id-mode', 'tracking',
+            '--ring-id-mode', 'tracking', '--res', '640',
         ])
         protocol = STM32Protocol()
         protocol._connected = True
@@ -37,7 +37,7 @@ class RingPlacementObservationTests(unittest.TestCase):
         return flow, protocol, observations
 
     @staticmethod
-    def observe_rings(flow, observations, positions, yaw=7.0):
+    def observe_rings(flow, observations, positions, yaw=7.0, frame_seq=None):
         observations.return_value = [dict(slot_id=ring, cx=x, cy=y)
                                      for ring, (x, y) in positions.items()]
         centers = list(positions.values())
@@ -47,7 +47,14 @@ class RingPlacementObservationTests(unittest.TestCase):
         elif centers:
             result['center_x'], result['center_y'] = centers[0]
         flow.detector.process_frame.return_value = result
-        flow.step_frame(np.zeros((480, 640, 3), dtype=np.uint8))
+        flow.step_frame(np.zeros((480, 640, 3), dtype=np.uint8), frame_seq=frame_seq)
+
+    def center_ring(self, flow, protocol, observations):
+        for _ in range(4):
+            self.observe_rings(flow, observations, {2: (320, 240)})
+        self.assertFalse(flow.centering.active)
+        protocol.frame_seq = 0
+        protocol._serial.write.reset_mock()
 
     def last_observation(self, protocol):
         packet = protocol._serial.write.call_args.args[0]
@@ -58,11 +65,30 @@ class RingPlacementObservationTests(unittest.TestCase):
         self.assertEqual(reserved, 0)
         return seq, job, type_flags, label, x, y, yaw, station
 
-    def test_both_entry_points_debounce_the_current_ring_and_advance_on_feedback(self):
+    def test_both_entry_points_center_ring_two_then_advance_in_task_order(self):
         for flow_type in (ring_place_grab.RingPlaceGrabTest, RingProcessTask):
             with self.subTest(flow=flow_type.__name__):
                 flow, protocol, observations = self.make_flow(flow_type)
                 target = (410, 255)
+                for seq, point, count in (
+                        (247, (326, 240), 0), (248, (326, 240), 0),
+                        (249, (325, 235), 1), (249, (325, 235), 1),
+                        (250, None, 0), (251, (320, 246), 0),
+                        (252, (320, 240), 1), (253, (320, 240), 2),
+                        (254, (320, 240), 3)):
+                    protocol.is_crane_done = True
+                    rings = {3: target}
+                    if point is not None:
+                        rings[2] = point
+                    self.observe_rings(flow, observations, rings, frame_seq=seq)
+                    self.assertEqual(self.last_observation(protocol)[1:4:2], (1, 2))
+                    self.assertEqual(flow.centering.frames, count)
+                    self.assertFalse(flow._waiting_done)
+                    self.assertFalse(protocol.is_crane_done)
+                    self.assertEqual(flow.place_count, 0)
+                self.assertFalse(flow.centering.active)
+                protocol.frame_seq = 0
+
                 protocol.is_crane_done = True
                 self.observe_rings(flow, observations, {3: target, 2: (315, 240)})
                 self.assertEqual(self.last_observation(protocol), (1, 1, 0x20, 3, 0, 0, 0, 2))
@@ -82,8 +108,13 @@ class RingPlacementObservationTests(unittest.TestCase):
                 self.observe_rings(flow, observations, {1: (150, 260)})
                 self.assertEqual(self.last_observation(protocol), (5, 2, 0x20, 1, 0, 0, 0, 2))
 
+                flow.restart()
+                self.observe_rings(flow, observations, {3: target})
+                self.assertEqual(self.last_observation(protocol)[1:4], (1, 0x20, 2))
+
     def test_a_single_ring_position_jump_is_not_transmitted_as_visible(self):
         flow, protocol, observations = self.make_flow(RingProcessTask)
+        self.center_ring(flow, protocol, observations)
         original, jumped = (410, 255), (160, 255)
         for point in (original, original, jumped, original):
             self.observe_rings(flow, observations, {3: point})
@@ -93,6 +124,7 @@ class RingPlacementObservationTests(unittest.TestCase):
 
     def test_three_misses_require_reconfirmation_of_the_same_ring(self):
         flow, protocol, observations = self.make_flow(RingProcessTask)
+        self.center_ring(flow, protocol, observations)
         target = {3: (410, 255)}
         for positions in (target, target, {}, {}, {}, target, target):
             self.observe_rings(flow, observations, positions)
@@ -106,8 +138,8 @@ class RingPlacementObservationTests(unittest.TestCase):
         frame = np.zeros((480, 640, 3), dtype=np.uint8)
         flow.cap = Mock()
         flow.cap.read.return_value = (True, frame)
-        flow.detector.process_frame.return_value = dict(detected=True, center_x=410, center_y=255)
-        observations.return_value = [dict(slot_id=3, cx=410, cy=255)]
+        flow.detector.process_frame.return_value = dict(detected=True, center_x=320, center_y=240)
+        observations.return_value = [dict(slot_id=2, cx=320, cy=240)]
         keyboard = Mock(read=Mock(side_effect=(0xFF, ord('q'))))
         with patch.object(ring_place_grab, 'TerminalKeyboard') as terminal:
             terminal.return_value.__enter__.return_value = keyboard

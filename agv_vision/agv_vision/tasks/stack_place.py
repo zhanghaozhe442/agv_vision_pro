@@ -4,6 +4,7 @@
 逐帧发 0x35（station=5，type=4，label 为车上取料槽号），收到本件 0x43 后推进。
 由下位机按当前目标完成转盘转位和放置。
 --dry-run 预演发送和反馈，--preview-only 只显示相机。
+按 s 保存无标记原图，按 q 退出。
 
 ROS2串口日志 (source ROS2环境后自动启用，也可加 --ros):
     ros2 topic echo /stack_place/serial_log
@@ -13,19 +14,26 @@ ROS2串口日志 (source ROS2环境后自动启用，也可加 --ros):
 import argparse
 import math
 import os
+from pathlib import Path
 import sys
 import time
 
-from agv_vision.paths import package_share, snapshot_dir, yolo_model_path
-from agv_vision.camera_modes import MAIN_CAMERA_SIZES
+# 直接运行脚本时，优先从同一份源码加载 agv_vision。
+if __package__ in (None, ''):
+    sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+
+from agv_vision.paths import package_share, yolo_model_path
+from agv_vision.camera_modes import DEFAULT_MAIN_CAMERA_RES, MAIN_CAMERA_SIZES, scale_camera_roi
 from agv_vision.coord_converter import CoordConverter, INTRINSICS, calibration_pixel_scale
 from agv_vision.detection_filter import DetectionFilter, RingYawFilter
+from agv_vision.runtime_config import get_section
 from agv_vision.serial_protocol import STM32Protocol, VisionObservationMixin
-SCRIPT_DIR = snapshot_dir()
+from agv_vision.tasks.ring_centering import CENTER_RING, RingCentering
 PROJECT_DIR = package_share()
 COLORS = {1: 'red', 2: 'yellow', 3: 'blue', 4: 'green',
           5: 'black', 6: 'lightblue'}
-VISION_PHASES = ('SEND', 'WAIT_DONE')
+VISION_PHASES = ('ALIGN', 'SEND', 'WAIT_DONE')
+PREVIEW_TITLE = 'Stack place 1 -> 2 -> 3'
 
 
 def parse_args(argv=None, *, integrated=False):
@@ -44,20 +52,22 @@ def parse_args(argv=None, *, integrated=False):
                    help='第二轮车上槽位1/2/3颜色；用于匹配当前任务色的车上槽号')
     p.add_argument('--select-by-color', action='store_true',
                    help='兼容旧参数；现在始终按颜色匹配第二轮车上槽位')
-    p.add_argument('--res', type=int, choices=MAIN_CAMERA_SIZES, default=640)
+    p.add_argument('--res', type=int, choices=MAIN_CAMERA_SIZES, default=DEFAULT_MAIN_CAMERA_RES)
     p.add_argument('--model', default=yolo_model_path(),
                    help='YOLO onnx 模型路径 (默认项目根目录 best.onnx)')
     p.add_argument('--conf', type=float, default=0.35)
     p.add_argument('--iou', type=float, default=0.45)
     p.add_argument('--min-area', type=float, default=None)
     p.add_argument('--roi', nargs=4, type=int, metavar=('X', 'Y', 'W', 'H'),
-                   help='仅检测暂存区下层物块，排除车上物料；默认全图')
+                   help='暂存区下层物块 ROI，默认使用 agv_runtime.yaml 的 task.tested_stack_roi')
     p.add_argument('--diameter-mm', type=float, default=50.0)
     p.add_argument('--depth-range', nargs=2, type=float, default=[1.0, 32767.0],
                    metavar=('MIN', 'MAX'))
     p.add_argument('--timeout', type=float, default=0.0,
                    help='首次有效0x35发送后等待0x43秒数；0不限；断线等待时间不计入')
     p.add_argument('--dry-run', action='store_true', help='检测/状态机预演，不连接串口')
+    p.add_argument('--manual-step', action='store_true',
+                   help='实时相机手动预演，按 c/空格推进，禁用串口')
     p.add_argument('--preview-only', action='store_true', help='只看相机，不加载模型/串口')
     p.add_argument('--headless', action='store_true', help='禁用窗口；无DISPLAY时自动启用')
     p.add_argument('--web', action='store_true',
@@ -75,6 +85,11 @@ def parse_args(argv=None, *, integrated=False):
     p.add_argument('--first-round-positions', nargs=3, type=int, choices=(1,2,3),
                    help='必填：与第一轮实际颜色逐项对应的环号，决定各环底块颜色和码垛顺序')
     args = p.parse_args(argv)
+    if args.manual_step and (args.port or args.preview_only):
+        p.error('--manual-step 与 --port 或 --preview-only 不能同时使用')
+    args.dry_run = args.dry_run or args.manual_step
+    if args.roi is None and not integrated and not args.preview_only:
+        args.roi = scale_camera_roi(get_section('task')['tested_stack_roi'], MAIN_CAMERA_SIZES[args.res])
     if args.first_round_positions is not None:
         if sorted(args.first_round_positions) != [1,2,3] or args.first_round_colors is None:
             p.error('第一层环位必须与颜色对应且为1/2/3排列')
@@ -199,13 +214,16 @@ class StackPlaceFlow:
         args.order_colors = list(self.ring_colors)
         self.yaw_filter = RingYawFilter()
         self.target_filter = DetectionFilter()
+        self.centering = RingCentering()
+        calibration = INTRINSICS[args.res]
+        self.alignment_center = (calibration['cx'], calibration['cy'])
         self.yaw_angle = 0.0
         self.index = 0
-        self.phase = 'SEND'
+        self.phase = 'ALIGN'
         self.xyz = None
         self.point = None
         self.sent_at = None
-        self.reason = 'waiting base block'
+        self.reason = 'waiting for base block on ring2'
         self.raw_count = 0
         self.place_count = 0
         self.resume_phase = None
@@ -233,7 +251,7 @@ class StackPlaceFlow:
 
     @property
     def detection_color(self):
-        return self.color
+        return self.ring_colors[CENTER_RING - 1] if self.phase == 'ALIGN' else self.color
 
     def reject(self, reason):
         self.xyz = self.point = None
@@ -264,6 +282,8 @@ class StackPlaceFlow:
             self.reject(reason)
             self.yaw_filter.reset()
             self.target_filter.reset()
+            if self.resume_phase == 'ALIGN':
+                self.centering.reset()
             self.yaw_angle = 0.0
             self._log_serial('SERIAL_DISCONNECTED ' + reason)
             self.emit('[WAIT_SERIAL] %s; retry every 2s' % reason)
@@ -313,6 +333,21 @@ class StackPlaceFlow:
             return None
         return point, tuple(raw)
 
+    def _complete_placement(self, source):
+        self.protocol.is_crane_done = False
+        self.emit(f'[{source}] placement={self.placement} color={COLORS[self.color]} '
+                  f'slot={self.slot} ring={self.target_ring} complete')
+        self.index += 1
+        self.place_count += 1
+        self.reject('waiting base block on next ring')
+        self.yaw_filter.reset()
+        self.target_filter.reset()
+        self.yaw_angle = 0.0
+        self.sent_at = None
+        self.phase = 'DONE' if self.index == 3 else 'SEND'
+        if self.phase == 'DONE':
+            self.emit('[DONE] stacked on rings 1 -> 2 -> 3')
+
     def step(self, candidates, ring_result=None, frame_seq=None):
         """candidates为ROI内物块；ring_result为全图圆环检测，用于车体yaw。"""
         if self.phase in ('DONE', 'ERROR'):
@@ -327,21 +362,10 @@ class StackPlaceFlow:
             return
         if self.phase == 'WAIT_DONE':
             if self.protocol.is_crane_done:
-                self.protocol.is_crane_done = False
-                self.emit('[RX 0x43] placement=%d color=%s slot=%d ring=%d complete' %
-                          (self.placement, COLORS[self.color], self.slot, self.target_ring))
-                self.index += 1
-                self.place_count += 1
-                self.reject('waiting base block on next ring')
-                self.yaw_filter.reset()
-                self.target_filter.reset()
-                self.yaw_angle = 0.0
-                self.sent_at = None
-                self.phase = 'DONE' if self.index == 3 else 'SEND'
-                if self.phase == 'DONE':
-                    self.emit('[DONE] stacked on rings 1 -> 2 -> 3')
+                self._complete_placement('RX 0x43')
                 return  # 下一帧再检测，禁止复用完成反馈所在帧的旧坐标。
-            if self.args.timeout and self.clock() - self.sent_at >= self.args.timeout:
+            if (not self.args.manual_step and self.args.timeout
+                    and self.clock() - self.sent_at >= self.args.timeout):
                 self.fail('0x43 timeout; do not retry automatically')
                 return
 
@@ -349,21 +373,37 @@ class StackPlaceFlow:
         if not waiting:
             self.protocol.is_crane_done = False  # 清除等待阶段以外的旧反馈。
 
+        centering = self.phase == 'ALIGN'
+        ring = CENTER_RING if centering else self.target_ring
+        color = self.detection_color
+        slot = self.args.slot_colors.index(color) + 1
         self.yaw_angle = self.yaw_filter.update(ring_result or {})
-        same_color = [(m, xyz) for m, xyz in candidates if m.get('color_id') == self.color]
-        target = self._select_base_block(same_color, self.target_ring)
+        same_color = [(m, xyz) for m, xyz in candidates if m.get('color_id') == color]
+        target = self._select_base_block(same_color, ring)
         xyz = self.target_filter.update(target[1] if target is not None else None)
         xy = xyz[:2] if xyz is not None else None
         box = same_color[0][0].get('box') if same_color else None
         try:
-            sent = self.protocol.observe(5, self.placement, 4, self.slot, xy=xy,
+            sent = self.protocol.observe(5, self.placement, 4, slot, xy=xy,
                                          yaw_deg=self.yaw_angle, box=box, matches=len(same_color),
                                          roi=self.args.roi, depth_mm=xyz[2] if xyz is not None else None)
         except OSError:
             sent = False
         if not sent:
-            self._log_serial(f'TX_FAILED VISION_OBS(0x35) job={self.placement} color={self.color} xy={xy}')
+            self._log_serial(f'TX_FAILED VISION_OBS(0x35) job={self.placement} color={color} xy={xy}')
             self._wait_for_serial('VISION_OBS(0x35) write failed')
+            return
+        if centering:
+            point = target[0] if xyz is not None else None
+            self.point, self.xyz = point, xyz
+            self.reason = self.centering.update(self.protocol.frame_seq, point, self.alignment_center)
+            self.protocol.is_crane_done = False
+            if xyz is not None:
+                self.raw_count += 1
+                self._log_serial(f'TX VISION_OBS(0x35) align ring={ring} slot={slot} xy={xy}')
+            if not self.centering.active:
+                self.phase = 'SEND'
+                self.target_filter.reset()
             return
         if xyz is None:
             if target is not None:
@@ -388,7 +428,10 @@ class StackPlaceFlow:
                   f'slot={self.slot} ring={self.target_ring}')
 
     def simulate_done(self):
-        if self.args.dry_run and self.phase == 'WAIT_DONE':
+        if self.args.manual_step and self.phase in VISION_PHASES:
+            self._log_serial(f'MANUAL step ring={self.target_ring}')
+            self._complete_placement('MANUAL')
+        elif self.args.dry_run and self.phase == 'WAIT_DONE':
             self.protocol.is_crane_done = True
             self._log_serial('RX crane_done(0x43) simulated')
 
@@ -459,14 +502,18 @@ class StackPlaceTask(StackPlaceFlow):
 
 def run(args):
     import cv2
-    from agv_vision.tasks.web_view import WebViewer, display_available
+    from agv_vision.tasks.web_view import (
+        PREVIEW_WIDTH, TerminalKeyboard, WebViewer, display_available,
+        open_preview_window, save_raw_snapshot,
+    )
     from agv_vision.tasks.camera_utils import open_camera, set_camera_resolution
     has_gui = display_available()
     viewer = None
-    want_web = (args.web or not has_gui) and args.web_port != 0
+    want_web = (args.web or not has_gui or (args.manual_step and args.headless)) and args.web_port != 0
     if want_web:
-        viewer = WebViewer('Stack place 1 -> 2 -> 3', port=args.web_port)
-        print('浏览器画面: http://<本机IP>:%d/ (按钮代替 q/c/空格)' % viewer.port)
+        viewer = WebViewer(PREVIEW_TITLE, port=args.web_port,
+                           max_width=PREVIEW_WIDTH, save_raw=True)
+        print('浏览器画面: http://<本机IP>:%d/ (按钮代替 q/s/c/空格)' % viewer.port)
     gui = (not args.headless) and has_gui and viewer is None
     cap = protocol = detector = ros_pub = None
     try:
@@ -482,6 +529,8 @@ def run(args):
         if cap is None:
             raise RuntimeError('cannot open camera')
         width, height = set_camera_resolution(cap, *MAIN_CAMERA_SIZES[args.res])
+        if gui:
+            open_preview_window(PREVIEW_TITLE, width, height)
         if not args.preview_only and (width, height) != MAIN_CAMERA_SIZES[args.res]:
             raise RuntimeError('actual camera size differs from calibrated --res')
         if args.roi and (args.roi[0] + args.roi[2] > width or args.roi[1] + args.roi[3] > height):
@@ -529,62 +578,68 @@ def run(args):
                   ' -> '.join(COLORS[c] for c in args.order_colors))
             slot_order = [args.slot_colors.index(c) + 1 for c in args.order_colors]
             print('车上同色槽位顺序: ' + ' -> '.join(map(str, slot_order)))
-            print('逐帧发送 0x35 底块观测，收到 0x43 推进当前件')
+            if args.manual_step:
+                print('手动预演：实时相机，串口关闭。按 c/空格推进一件，q 退出')
+            else:
+                print('逐帧发送 0x35 底块观测，收到 0x43 推进当前件')
         print('camera=%s %dx%d GUI=%s mode=%s' %
               (camera, width, height, gui, 'preview' if args.preview_only else
                'dry-run' if args.dry_run else 'serial'))
-        print('q: quit; c/space: simulate completion ONLY in dry-run WAIT_DONE')
+        if not args.manual_step:
+            print('q: quit; c/space: simulate completion ONLY in dry-run WAIT_DONE')
         started = last_status = time.monotonic()
-        while not flow or flow.phase not in ('DONE', 'ERROR'):
-            if args.duration and time.monotonic() - started >= args.duration:
-                print('[STOP] requested duration reached')
-                break
-            captured_ns = time.time_ns()
-            ok, frame = cap.read()
-            if not ok or frame is None:
-                raise RuntimeError('camera read failed; stop')
-            if frame.shape[:2] != (height, width):
-                raise RuntimeError('camera frame size changed; stop')
-            materials = []
-            if flow:
-                # 等待完成时持续检测；重连期间保持相机和界面运行。
-                ring_result = None
-                if flow.phase in VISION_PHASES:
-                    materials, candidates = detect_candidates(detector, converter, frame, args.roi)
-                    ring_result = ring_detector.process_frame(frame)
-                else:
-                    candidates = []
-                flow.frame_stamp_ns = captured_ns
-                flow.step(candidates, ring_result)
-                if time.monotonic() - last_status >= 1.0:
-                    print('%s placement=%s ring=%s color=%s slot=%s %s' %
-                          (flow.phase, flow.placement, flow.target_ring, flow.color, flow.slot, flow.reason))
-                    last_status = time.monotonic()
-            if gui or viewer is not None:
-                display = frame.copy()
-                if args.roi:
-                    x, y, w, h = args.roi
-                    cv2.rectangle(display, (x, y), (x + w, y + h), (0, 200, 200), 1)
+        with TerminalKeyboard(args.manual_step and not gui) as keyboard:
+            while not flow or flow.phase not in ('DONE', 'ERROR'):
+                if args.duration and time.monotonic() - started >= args.duration:
+                    print('[STOP] requested duration reached')
+                    break
+                captured_ns = time.time_ns()
+                ok, frame = cap.read()
+                if not ok or frame is None:
+                    raise RuntimeError('camera read failed; stop')
+                if frame.shape[:2] != (height, width):
+                    raise RuntimeError('camera frame size changed; stop')
+                materials = []
                 if flow:
-                    detector.draw_overlay(display, materials, target_color_id=flow.detection_color)
-                    cv2.putText(display, '%s ring=%s color=%s slot=%s' %
-                                (flow.phase, flow.target_ring, flow.color, flow.slot),
-                                (10, 22), cv2.FONT_HERSHEY_SIMPLEX, 0.55, (0, 200, 255), 2)
-                    cv2.putText(display, flow.reason, (10, height - 15),
-                                cv2.FONT_HERSHEY_SIMPLEX, 0.45, (0, 200, 255), 1)
-                if viewer is not None:
-                    viewer.update(display)
-                if gui:
-                    cv2.imshow('Stack place 1 -> 2 -> 3', display)
-                    key = cv2.waitKey(1) & 0xFF
-                else:
-                    key = 0xFF
-                if viewer is not None:
-                    web_key = viewer.get_key()
-                    if web_key is not None and len(web_key) == 1:
-                        key = ord(web_key)
+                    # 等待完成时持续检测；重连期间保持相机和界面运行。
+                    ring_result = None
+                    if flow.phase in VISION_PHASES:
+                        materials, candidates = detect_candidates(detector, converter, frame, args.roi)
+                        ring_result = ring_detector.process_frame(frame)
+                    else:
+                        candidates = []
+                    flow.frame_stamp_ns = captured_ns
+                    flow.step(candidates, ring_result)
+                    if time.monotonic() - last_status >= 1.0:
+                        print('%s placement=%s ring=%s color=%s slot=%s %s' %
+                              (flow.phase, flow.placement, flow.target_ring, flow.color, flow.slot, flow.reason))
+                        last_status = time.monotonic()
+                key = keyboard.read()
+                if gui or viewer is not None:
+                    display = frame.copy()
+                    if args.roi:
+                        x, y, w, h = args.roi
+                        cv2.rectangle(display, (x, y), (x + w, y + h), (0, 200, 200), 1)
+                    if flow:
+                        detector.draw_overlay(display, materials, target_color_id=flow.detection_color)
+                        cv2.putText(display, '%s ring=%s color=%s slot=%s' %
+                                    (flow.phase, flow.target_ring, flow.color, flow.slot),
+                                    (10, 22), cv2.FONT_HERSHEY_SIMPLEX, 0.55, (0, 200, 255), 2)
+                        cv2.putText(display, flow.reason, (10, height - 15),
+                                    cv2.FONT_HERSHEY_SIMPLEX, 0.45, (0, 200, 255), 1)
+                    if viewer is not None:
+                        viewer.update(display)
+                    if gui:
+                        cv2.imshow(PREVIEW_TITLE, display)
+                        key = cv2.waitKey(1) & 0xFF
+                    if viewer is not None:
+                        web_key = viewer.get_key()
+                        if web_key is not None and len(web_key) == 1:
+                            key = ord(web_key)
                 if key == ord('q'):
                     break
+                if key in (ord('s'), ord('S')):
+                    save_raw_snapshot(frame, 'stack_place_snapshot')
                 if flow and key in (ord('c'), ord(' ')):
                     flow.simulate_done()
         return 2 if flow and flow.phase == 'ERROR' else 0
