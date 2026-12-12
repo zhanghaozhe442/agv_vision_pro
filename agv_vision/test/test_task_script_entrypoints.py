@@ -45,8 +45,7 @@ class TaskScriptEntrypointTests(unittest.TestCase):
                  ['--ring-id-mode', 'tracking', '--headless'], 6, 'grab_count')):
             with self.subTest(task=task.__name__):
                 camera = Mock(read=Mock(return_value=(True, frame)))
-                keyboard = Mock(read=Mock(side_effect=[ord('c'), ord(' ')] * (steps // 2)
-                                          + [ord('c')] * (steps % 2) + [ord('q')]))
+                keyboard = Mock(read=Mock(side_effect=[ord('c')] * steps + [ord('q')]))
                 args = task.parse_args(['--manual-step', '--no-ros', '--res', '640', *extra])
                 with patch.object(task, 'open_camera', return_value=(camera, 0)), \
                         patch.object(task, 'set_camera_resolution', return_value=(640, 480)), \
@@ -77,7 +76,11 @@ class TaskScriptEntrypointTests(unittest.TestCase):
         ])
         self.assertTrue(args.dry_run)
         flow = stack_place.StackPlaceFlow(args, stack_place.DryRunProtocol(), emit=Mock())
-        for _ in range(4):
+        flow.step([])
+        flow.simulate_done()
+        self.assertEqual((flow.phase, flow.place_count), ('SEND', 0))
+        for count in (1, 2, 3):
             flow.step([])
             flow.simulate_done()
+            self.assertEqual(flow.place_count, count)
         self.assertEqual((flow.place_count, flow.phase), (3, 'DONE'))

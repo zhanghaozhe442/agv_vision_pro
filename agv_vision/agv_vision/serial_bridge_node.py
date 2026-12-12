@@ -66,6 +66,7 @@ class SerialBridgeNode(ImuSerialMixin, Node):
         self.stm32.on_car_reached = self._on_car_reached
         self.stm32.on_rotate_reached = self._on_rotate_reached
         self.stm32.on_crane_done = self._on_crane_done
+        self.stm32.on_mcu_state = self._on_mcu_task_state
         self.stm32.on_mcu_heartbeat = self._on_mcu_heartbeat
         self.stm32.on_screen_start = self._on_screen_start
         self.stm32.on_rx_data = self._on_rx_data
@@ -83,6 +84,7 @@ class SerialBridgeNode(ImuSerialMixin, Node):
         self.pub_rx = self.create_publisher(String, '/serial_bridge/rx', 20)
         self.pub_mcu_heartbeat = self.create_publisher(String, '/serial_bridge/mcu_heartbeat', 10)
         self.pub_mcu_ready = self.create_publisher(Bool, '/serial_bridge/mcu_ready', 10)
+        self.pub_mcu_task_state = self.create_publisher(String, '/serial_bridge/mcu_task_state', 10)
         self.pub_mcu_state = self.create_publisher(String, '/serial_bridge/mcu_state', 10)
         self.pub_screen_start = self.create_publisher(
             String, '/serial_bridge/screen_start', screen_start_qos())
@@ -406,6 +408,9 @@ class SerialBridgeNode(ImuSerialMixin, Node):
             self.get_logger().info('[手动启动] 放行请求已发布')
         elif source == 'force':
             self.get_logger().info('[强制启动] 放行事件已发布')
+
+    def _on_mcu_task_state(self, state):
+        self.pub_mcu_task_state.publish(String(data=json.dumps(asdict(state))))
 
     def _on_mcu_heartbeat(self, heartbeat):
         payload = asdict(heartbeat)

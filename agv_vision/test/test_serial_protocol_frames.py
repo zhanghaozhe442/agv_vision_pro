@@ -1,6 +1,7 @@
 """公共0x31/0x33的14字节帧与普通10字节指令回归测试。"""
 
 from pathlib import Path
+import json
 import struct
 import sys
 from types import SimpleNamespace
@@ -183,6 +184,19 @@ class SerialProtocolFrameTest(unittest.TestCase):
         protocol._serial.write.reset_mock()
         SerialBridgeNode.cmd_callback(node, SimpleNamespace(data='RING_SHIFT 0 -260 6 1'))
         protocol._serial.write.assert_not_called()
+
+    def test_mcu_task_state_publishes_valid_29_separately_from_heartbeat(self):
+        protocol = self.protocol()
+        node = SimpleNamespace(pub_mcu_task_state=Mock(), pub_mcu_state=Mock())
+        protocol.on_mcu_state = lambda state: SerialBridgeNode._on_mcu_task_state(node, state)
+        frame = bytearray.fromhex('39 29 04 02 02 01 00 00 03 00 05 00 00 FF')
+        for value in frame[1:-2]:
+            frame[-2] ^= value
+        protocol._parse_rx_buffer(frame)
+        state = json.loads(node.pub_mcu_task_state.publish.call_args.args[0].data)
+        self.assertEqual((state['station'], state['case'], state['job'], state['done']), (2, 2, 1, 0))
+        self.assertGreater(state['rx_time_ns'], 0)
+        node.pub_mcu_state.publish.assert_not_called()
 
     def test_bridge_forwards_rejection_and_arrival_without_logging(self):
         protocol = self.protocol()

@@ -1,8 +1,7 @@
 #!/usr/bin/env python3
 """暂存区按任务顺序放置圆环。
 
-逐帧发送当前目标环的 0x35 观测，由下位机对准和放置。
-首次成功发送有效坐标后等待 0x43，并在收到反馈后切换到下一环。
+持续发送 2 号环的 0x35 观测。MCU 完成 P0 后，每次 0x43 推进一件。
 
 用法:
     python -m agv_vision.tasks.ring_place
@@ -22,7 +21,7 @@
     q        退出
     s        保存原图
     c/空格   串口未连接时: 模拟收到 crane_done (切下一环)
-    r        从 1 号环重新开始
+    r        重新对齐 2 号环
 """
 
 import argparse
@@ -45,7 +44,7 @@ from agv_vision.ring_identity_cache import RingIdentityVision
 from agv_vision.camera_modes import DEFAULT_MAIN_CAMERA_RES, MAIN_CAMERA_SIZES
 from agv_vision.coord_converter import CoordConverter, INTRINSICS, calibration_pixel_scale
 from agv_vision.detection_filter import DetectionFilter, RingYawFilter
-from agv_vision.tasks.ring_centering import CENTER_RING, RingCentering
+from agv_vision.tasks.ring_centering import CENTER_RING, RingCentering, serialized
 from agv_vision.tasks.ring_protocol import RingSTM32Protocol as STM32Protocol
 
 from agv_vision.tasks.camera_utils import (
@@ -70,7 +69,7 @@ PREVIEW_TITLE = 'Ring Place Test (0x35 + crane_done)'
 
 def parse_args(argv):
     p = argparse.ArgumentParser(
-        description='摄像头检测圆环, 依次发 1/2/3 坐标并等 crane_done')
+        description='摄像头检测圆环, 持续发 2 号环坐标并等 crane_done')
     p.add_argument('camera', nargs='?', type=int, default=None,
                    help='摄像头索引 (默认自动)')
     p.add_argument('port', nargs='?', default=None,
@@ -90,7 +89,7 @@ def parse_args(argv):
     p.add_argument('--slot-colors', nargs=3, type=int, choices=range(1, 7),
                    help='粗加工抓回后车上槽位1/2/3的实际颜色')
     p.add_argument('--timeout', type=float, default=0.0,
-                   help='首次成功发送有效0x35后等待 crane_done 的超时秒数, '
+                   help='MCU 完成 P0 后等待 crane_done 的超时秒数, '
                         '0=不限 (默认0)')
     p.add_argument('--dz-center', type=float, nargs=2, help=argparse.SUPPRESS)
     p.add_argument('--dz-size', type=float, nargs=2, help=argparse.SUPPRESS)
@@ -244,7 +243,7 @@ class RosSerialTxPublisher:
 
 
 class RingPlaceTest:
-    """摄像头检测圆环 → 依次发 1/2/3 坐标 → 等 crane_done"""
+    """摄像头检测圆环 → 持续发 2 号环坐标 → 等 crane_done"""
 
     def __init__(self, args, ros_pub=None, *, protocol=None, frame_size=None):
         self.args = args
@@ -253,7 +252,7 @@ class RingPlaceTest:
         self.show_window = True
         self.yaw_filter = RingYawFilter()
         self.target_filter = DetectionFilter()
-        self.centering = RingCentering()
+        self.centering = RingCentering(4)
         self.ring_seq = list(getattr(args, 'ring_order', None) or RING_SEQUENCE)
         colors, positions = getattr(args, 'colors', None), getattr(args, 'positions', None)
         slots = getattr(args, 'slot_colors', None)
@@ -280,9 +279,7 @@ class RingPlaceTest:
         self._reason = ''
         self._last_serial_scan = 0.0
         self._slot_labels = []
-        self._slot_px = {}
         self._last_result, self._last_slots = {}, {}
-        self._place_sent = False
 
         # 集成模式接收 ROS 图像和共享协议；独立测试仍自行打开相机。
         if protocol is not None:
@@ -347,6 +344,8 @@ class RingPlaceTest:
         else:
             self.stm32 = protocol if protocol is not None else connect_serial(args.port)
         self.stm32.on_rx_data = self._on_rx
+        self.stm32.on_mcu_state = self._on_mcu_state
+        self.stm32.on_crane_done = self._consume_place_done
 
     # ---------------- 发送 ----------------
 
@@ -363,7 +362,6 @@ class RingPlaceTest:
         tracked = self.identity.process(frame, result)
         slot_mm = {}
         self._slot_depths = {}
-        self._slot_px = {}
         # 槽位像素位置 + 印刷数字识别出的实际环号。
         self._slot_labels = list(self.identity.labels)
         self._slot_tracking_status = self.identity.status
@@ -377,30 +375,33 @@ class RingPlaceTest:
             if mm is not None:
                 slot_mm[t['slot_id']] = (mm[0], mm[1])
                 self._slot_depths[t['slot_id']] = mm[2]
-                self._slot_px[t['slot_id']] = (t['cx'], t['cy'])
         return slot_mm
 
+    @serialized
+    def _on_mcu_state(self, state):
+        if self.phase == PHASE_ALIGN and self.centering.update(state):
+            self._send_t0 = time.time()
+            self._ros_log('MCU 已完成 P0，等待三件放置反馈')
+
+    @serialized
     def _consume_place_done(self):
         if not self.stm32.is_crane_done:
             return False
-        if not self._place_sent:
-            self.stm32.is_crane_done = False
-            self._ros_log('忽略当前件尚未发送有效0x35时的旧0x43')
+        self.stm32.is_crane_done = False
+        if self.phase != PHASE_ALIGN or not self.centering.accept_placement(self.place_count):
+            self._ros_log('忽略参考对中期间或重复的 0x43')
             return False
-        self._ros_log(f'RX crane_done -> ring{self.target_ring} done')
         self._on_place_done()
         return True
 
     def step_align(self, result, slot_mm):
         if self._consume_place_done():
             return
-        centering = self.ring_idx == 0 and self.centering.active
-        ring = CENTER_RING if centering else self.target_ring
+        ring = CENTER_RING
         target = self.target_filter.update(slot_mm.get(ring))
         yaw = self.yaw_filter.update(result)
         reference = (self.detector.center_x, self.detector.center_y)
         self.last_mm = target
-        self._reason = f'ring{ring} 0x35 observation={target}'
         sent = self.stm32.observe_ring(
             4, self.ring_idx + 1, ring, target, yaw, self.identity.rois,
             depth_mm=getattr(self, '_slot_depths', {}).get(ring), reference_px=reference)
@@ -408,19 +409,7 @@ class RingPlaceTest:
             self.cc_count += 1
             self._ros_log(f'TX 0x35 job={self.ring_idx + 1} ring={ring} xy={target} yaw={yaw:.2f}')
 
-        if centering:
-            point = self._slot_px.get(ring) if sent and target is not None else None
-            self._reason = self.centering.update(self.stm32.frame_seq, point, reference)
-            self.stm32.is_crane_done = False
-            if not self.centering.active and ring != self.target_ring:
-                self.target_filter.reset()
-            return
-
-        if sent and target is not None and not self._place_sent:
-            self._place_sent = True
-            self._send_t0 = time.time()
-            self._ros_log(f'环{self.target_ring} 有效坐标已发送，等待0x43')
-
+        self._reason = 'ring2: waiting MCU P2' if self.centering.active else 'waiting 0x43'
         if self._consume_place_done():
             return
 
@@ -431,8 +420,7 @@ class RingPlaceTest:
 
     def _on_place_done(self):
         self.stm32.is_crane_done = False
-        self._place_sent = False
-        self._send_t0 = None
+        self._send_t0 = time.time()
         self.place_count += 1
         print(f'✅ 环{self.target_ring} 放置完成 (#{self.place_count})')
 
@@ -444,14 +432,9 @@ class RingPlaceTest:
             return
 
         self.target_ring = self.ring_seq[self.ring_idx]
-        self._ros_log(f'target -> ring{self.target_ring}')
-        self.detector.reset_stability()
-        self.yaw_filter.reset()
-        self.target_filter.reset()
-        self._reason = f'switch to ring{self.target_ring}'
-        next_step = '等待手动推进' if self.manual_step else '持续发送0x35，收到0x43后切环'
-        print(f'➡️  切换到环{self.target_ring} ({next_step})')
+        self._reason = f'job={self.ring_idx + 1} waiting 0x43'
 
+    @serialized
     def restart(self):
         self.place_count = 0
         self.ring_idx = 0
@@ -464,11 +447,11 @@ class RingPlaceTest:
         self.identity.reset()
         self.centering.reset()
         self._last_result, self._last_slots = {}, {}
-        self._place_sent = False
         self._send_t0 = None
         self._reason = 'restart: centering ring2'
         print('🔄 重新开始: 先对中 2 号环')
 
+    @serialized
     def step_frame(self, frame, frame_seq=None):
         """按本文件的环位顺序完成整段暂存放置。"""
         self.stm32.begin_vision_frame((self.width, self.height), frame_seq)
@@ -513,7 +496,7 @@ class RingPlaceTest:
         if result:
             self.detector.draw_overlay(display, result, labels=self._slot_labels or None)
 
-        ring = CENTER_RING if self.ring_idx == 0 and self.centering.active else self.target_ring
+        ring = CENTER_RING
         cv2.putText(display,
                     f'[PLACE] ring={ring}/3 '
                     f'phase={self.phase} done={self.place_count}',
@@ -532,11 +515,11 @@ class RingPlaceTest:
                         cv2.FONT_HERSHEY_SIMPLEX, 0.5, (0, 255, 0), 1)
 
         text = '0x35'
-        if self._place_sent:
+        if not self.centering.active:
             text += '  WAIT 0x43'
         cv2.putText(display, text, (10, 46 + 4 * 20),
                     cv2.FONT_HERSHEY_SIMPLEX, 0.5,
-                    (0, 255, 0) if self._place_sent else (0, 200, 255), 1)
+                    (0, 255, 0) if not self.centering.active else (0, 200, 255), 1)
 
         ser = 'serial:ON' if self.stm32.is_connected else 'serial:OFF'
         cv2.putText(display, f'{ser} CC={self.cc_count} '
@@ -573,7 +556,7 @@ class RingPlaceTest:
         if self.manual_step:
             print('手动预演：实时相机，串口关闭。按 c/空格推进一件，r 重置，q 退出')
         else:
-            print('逐帧发送 0x35 环位观测，首次有效发送后等待 0x43')
+            print('逐帧发送 0x35 环位观测，MCU 完成 P0 后等待 0x43')
             print('等 crane_done 切下一环, 按 q 退出, 按 r 重新开始')
         print('-' * 60)
 
@@ -608,7 +591,7 @@ class RingPlaceTest:
                 elif key == ord('r'):
                     self.restart()
                 elif key in (ord('c'), ord(' ')):
-                    if self.phase == PHASE_ALIGN:
+                    if self.phase == PHASE_ALIGN and not self.stm32.is_connected:
                         print('🔧 模拟收到 crane_done')
                         self.stm32.is_crane_done = True
                         self._on_place_done()
@@ -647,7 +630,7 @@ def main():
         flow = RingPlaceTest(args, ros_pub=ros_pub)
         flow.web = viewer
         flow.show_window = (not args.no_window) and has_gui and not args.web
-        with TerminalKeyboard(args.manual_step and not flow.show_window) as keyboard:
+        with TerminalKeyboard(not flow.show_window) as keyboard:
             flow.run(keyboard)
     except KeyboardInterrupt:
         print('\n✅ 程序退出')

@@ -232,7 +232,7 @@ class CoordConverter:
         return x_mm, y_mm, z_mm
 
     def material_pixel_to_mm(self, pixel_cx, pixel_cy, pixel_diameter,
-                             size_endpoints=None):
+                             size_endpoints=None, *, reference_px=None):
         """
         物料检测: 像素坐标 -> 三维毫米坐标 (相机坐标系)
 
@@ -244,6 +244,7 @@ class CoordConverter:
         :param pixel_diameter: 物料在图像中的等效直径 (像素)
         :param size_endpoints: 可选 ((u1, v1), (u2, v2)) 尺寸测量端点;
                                未提供时默认取质心左右对称端点
+        :param reference_px: 原图零点像素，默认使用标定光心
         :return: (x_mm, y_mm, z_mm) 相机坐标系下的三维坐标(mm)
         """
         if size_endpoints is not None:
@@ -263,8 +264,10 @@ class CoordConverter:
         u_undist, v_undist = self.undistort_point(pixel_cx, pixel_cy)
 
         # 像素偏移 -> mm偏移
-        offset_x_px = u_undist - self.cx
-        offset_y_px = v_undist - self.cy
+        ref_u, ref_v = (self.undistort_point(*reference_px) if reference_px is not None
+                        else (self.cx, self.cy))
+        offset_x_px = u_undist - ref_u
+        offset_y_px = v_undist - ref_v
         x_mm, y_mm = self.pixel_offset_to_mm(offset_x_px, offset_y_px, z_mm)
 
         return x_mm, y_mm, z_mm

@@ -157,7 +157,7 @@ rviz2 -d "$(ros2 pkg prefix --share ls01b_v2)/rviz/ls01b_front.rviz"
 
 | 模块 | 路径 | 单独调试示例 |
 | --- | --- | --- |
-| 转盘抓取 | [agv_vision/agv_vision/tasks/turntable_grab.py](agv_vision/agv_vision/tasks/turntable_grab.py) | `python3 -m agv_vision.tasks.turntable_grab --camera 2` |
+| 转盘抓取 | [agv_vision/agv_vision/tasks/turntable_grab.py](agv_vision/agv_vision/tasks/turntable_grab.py) | `python3 -m agv_vision.tasks.turntable_grab 2 --task 412+321+214+312 --batch 1` |
 | 粗加工放置与抓回 | [agv_vision/agv_vision/tasks/ring_place_grab.py](agv_vision/agv_vision/tasks/ring_place_grab.py) | `python3 -m agv_vision.tasks.ring_place_grab --camera 2` |
 | 粗加工（数字缓存 + YOLO） | [agv_vision/agv_vision/ring_process_task.py](agv_vision/agv_vision/ring_process_task.py) | `ros2 run agv_vision ring_process_cached_test --camera 2` |
 | 码垛放置 | [agv_vision/agv_vision/tasks/stack_place.py](agv_vision/agv_vision/tasks/stack_place.py) | `python3 -m agv_vision.tasks.stack_place --camera 2` |

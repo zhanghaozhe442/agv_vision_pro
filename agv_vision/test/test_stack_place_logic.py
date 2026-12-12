@@ -7,14 +7,18 @@ from pathlib import Path
 import struct
 import sys
 import unittest
+
+import numpy as np
 from unittest.mock import Mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from agv_vision.serial_protocol import STM32Protocol
+from agv_vision.serial_protocol import McuState, STM32Protocol
 from agv_vision.tasks.stack_protocol import StackSTM32Protocol
-from agv_vision.tasks.stack_place import DryRunProtocol, StackPlaceFlow, parse_args
+from agv_vision.camera_modes import MAIN_CAMERA_SIZES
+from agv_vision.coord_converter import CoordConverter, INTRINSICS
+from agv_vision.tasks.stack_place import DryRunProtocol, StackPlaceFlow, detect_candidates, parse_args
 
 
 class StackPlaceLogicTest(unittest.TestCase):
@@ -111,28 +115,44 @@ class StackPlaceLogicTest(unittest.TestCase):
         frames = [bytes(c.args[0]) for c in protocol._serial.write.call_args_list]
         return [frame for frame in frames if frame[4] & 1] if visible_only else frames
 
+    def test_stack_and_ground_ring_share_image_origin_and_mm_offsets(self):
+        for res, (width, height) in MAIN_CAMERA_SIZES.items():
+            with self.subTest(res=res):
+                k = INTRINSICS[res]
+                converter = CoordConverter(k['fx'], k['fy'], k['cx'], k['cy'], k['dist'])
+                frame = np.zeros((height, width, 3), np.uint8)
+                cx, cy = width // 2, height // 2
+                roi = (10, 12, width - 20, height - 30)
+                for dx, dy in ((0, 0), (37, -25), (-33, 12)):
+                    x, y = cx + dx, cy + dy
+                    detector = Mock()
+                    detector.detect_all.return_value = [
+                        dict(color_id=3, box=(x-25, y-20, x+25, y+20))]
+                    _, candidates = detect_candidates(detector, converter, frame, roi)
+                    xyz = candidates[0][1]
+                    ring = converter.ring_offset_to_mm(dx, dy, 25, reference_px=(cx, cy))
+                    np.testing.assert_allclose(xyz, ring)
+                    self.assertEqual(converter.project_target(*xyz, reference_px=(cx, cy)), (x, y))
+                    if dx == dy == 0:
+                        self.assertEqual(xyz[:2], (0., 0.))
+
     def test_centers_ring_two_base_then_sends_ring_one_base(self):
         flow, protocol = self.flow(start_aligned=False)
-        cx, cy = flow.alignment_center
         self.assertEqual(flow.detection_color, 3)
-
-        for seq, offset, count in ((251, (0, 6), 0), (252, (5, -5), 1),
-                                   (252, (5, -5), 1), (253, None, 0),
-                                   (254, (0, 0), 1), (255, (0, 0), 2), (256, (0, 0), 3)):
+        protocol.on_mcu_state(McuState(8, 5, 0, 1, 0, 0, 0, 0, 0))
+        for seq in range(250, 257):
             protocol.is_crane_done = True
-            candidates = self.candidate()
-            if offset is not None:
-                dx, dy = offset
-                candidates.append((dict(color_id=3, cx=cx + dx, cy=cy + dy), (dx, dy, 375.0)))
-            flow.step(candidates, frame_seq=seq)
+            flow.step(self.candidate() + [(dict(color_id=3, cx=960., cy=540.), (0., 0., 375.))],
+                      frame_seq=seq)
             frame = self.frames(protocol, visible_only=False)[-1]
-            self.assertEqual(self.payload(frame)[0:4],
-                             (seq & 0xff, 1, 0x40 if offset is None else 0x41, 3))
-            self.assertEqual(flow.centering.frames, count)
+            self.assertEqual(self.payload(frame)[0:4], (seq & 0xff, 1, 0x41, 3))
             self.assertFalse(protocol.is_crane_done)
             self.assertIsNone(flow.sent_at)
             self.assertEqual(flow.place_count, 0)
-
+            self.assertEqual(flow.phase, 'ALIGN')
+        protocol.on_mcu_state(McuState(8, 4, 1, 1, 0, 0, 0, 0, 0))
+        self.assertEqual(flow.phase, 'ALIGN')
+        protocol.on_mcu_state(McuState(8, 5, 1, 1, 0, 0, 0, 0, 0))
         self.assertEqual(flow.phase, 'SEND')
         self.assertEqual(flow.detection_color, 1)
         flow.step(self.candidate(), frame_seq=257)

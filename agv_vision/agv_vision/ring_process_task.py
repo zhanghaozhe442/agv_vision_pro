@@ -233,7 +233,7 @@ def main(argv=None):
                 # 与原测试脚本一致：先指定MJPEG，再请求标定分辨率并等待驱动生效。
                 legacy.set_camera_resolution(cap,width,height)
         count=0; display=None
-        with legacy.TerminalKeyboard(cli.manual_step and cli.headless) as keyboard:
+        with legacy.TerminalKeyboard(not cli.serial_port and cli.headless) as keyboard:
             while cli.frames==0 or count<cli.frames:
                 started=time.monotonic()
                 flow.frame_stamp_ns=time.time_ns()
@@ -264,10 +264,7 @@ def main(argv=None):
                 if key in (ord('q'), 27):
                     break
                 if key in (ord('c'), ord(' ')) and not cli.serial_port:
-                    if cli.manual_step:
-                        flow.simulate_done()
-                    else:
-                        protocol.is_crane_done=True
+                    flow.simulate_done()
                 if key == ord('r'):
                     flow.restart()
                 if done: break

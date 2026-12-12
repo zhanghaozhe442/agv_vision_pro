@@ -28,7 +28,7 @@ from agv_vision.coord_converter import CoordConverter, INTRINSICS, calibration_p
 from agv_vision.detection_filter import DetectionFilter, RingYawFilter
 from agv_vision.runtime_config import get_section
 from agv_vision.serial_protocol import STM32Protocol, VisionObservationMixin
-from agv_vision.tasks.ring_centering import CENTER_RING, RingCentering
+from agv_vision.tasks.ring_centering import CENTER_RING, RingCentering, serialized
 PROJECT_DIR = package_share()
 COLORS = {1: 'red', 2: 'yellow', 3: 'blue', 4: 'green',
           5: 'black', 6: 'lightblue'}
@@ -214,9 +214,9 @@ class StackPlaceFlow:
         args.order_colors = list(self.ring_colors)
         self.yaw_filter = RingYawFilter()
         self.target_filter = DetectionFilter()
-        self.centering = RingCentering()
-        calibration = INTRINSICS[args.res]
-        self.alignment_center = (calibration['cx'], calibration['cy'])
+        self.centering = RingCentering(5)
+        width, height = MAIN_CAMERA_SIZES[args.res]
+        self.reference_px = (width // 2, height // 2)
         self.yaw_angle = 0.0
         self.index = 0
         self.phase = 'ALIGN'
@@ -230,6 +230,26 @@ class StackPlaceFlow:
         self.disconnected_at = None
         self.next_connect_at = None
         self.pending_done = False
+        self.protocol.on_mcu_state = self._on_mcu_state
+        self.protocol.on_crane_done = self._consume_done
+
+    @serialized
+    def _on_mcu_state(self, state):
+        if self.phase == 'ALIGN' and self.centering.update(state):
+            self._start_teaching()
+
+    def _start_teaching(self):
+        self.protocol.is_crane_done = False
+        self.phase = 'SEND'
+        self.target_filter.reset()
+        self.reject('S1: waiting for ring1 base block')
+
+    @serialized
+    def _consume_done(self):
+        if self.phase == 'WAIT_DONE' and self.protocol.is_crane_done:
+            self._complete_placement('RX 0x43')
+            return True
+        return False
 
     @property
     def placement(self):
@@ -348,6 +368,7 @@ class StackPlaceFlow:
         if self.phase == 'DONE':
             self.emit('[DONE] stacked on rings 1 -> 2 -> 3')
 
+    @serialized
     def step(self, candidates, ring_result=None, frame_seq=None):
         """candidates为ROI内物块；ring_result为全图圆环检测，用于车体yaw。"""
         if self.phase in ('DONE', 'ERROR'):
@@ -361,9 +382,8 @@ class StackPlaceFlow:
             self._try_reconnect()
             return
         if self.phase == 'WAIT_DONE':
-            if self.protocol.is_crane_done:
-                self._complete_placement('RX 0x43')
-                return  # 下一帧再检测，禁止复用完成反馈所在帧的旧坐标。
+            if self._consume_done():
+                return
             if (not self.args.manual_step and self.args.timeout
                     and self.clock() - self.sent_at >= self.args.timeout):
                 self.fail('0x43 timeout; do not retry automatically')
@@ -386,7 +406,8 @@ class StackPlaceFlow:
         try:
             sent = self.protocol.observe(5, self.placement, 4, slot, xy=xy,
                                          yaw_deg=self.yaw_angle, box=box, matches=len(same_color),
-                                         roi=self.args.roi, depth_mm=xyz[2] if xyz is not None else None)
+                                         roi=self.args.roi, depth_mm=xyz[2] if xyz is not None else None,
+                                         reference_px=self.reference_px)
         except OSError:
             sent = False
         if not sent:
@@ -396,14 +417,11 @@ class StackPlaceFlow:
         if centering:
             point = target[0] if xyz is not None else None
             self.point, self.xyz = point, xyz
-            self.reason = self.centering.update(self.protocol.frame_seq, point, self.alignment_center)
+            self.reason = 'ring2 base: waiting MCU S1'
             self.protocol.is_crane_done = False
             if xyz is not None:
                 self.raw_count += 1
                 self._log_serial(f'TX VISION_OBS(0x35) align ring={ring} slot={slot} xy={xy}')
-            if not self.centering.active:
-                self.phase = 'SEND'
-                self.target_filter.reset()
             return
         if xyz is None:
             if target is not None:
@@ -428,12 +446,12 @@ class StackPlaceFlow:
                   f'slot={self.slot} ring={self.target_ring}')
 
     def simulate_done(self):
-        if self.args.manual_step and self.phase in VISION_PHASES:
+        if self.args.dry_run and self.phase == 'ALIGN':
+            self._start_teaching()
+        elif self.args.dry_run and self.phase in ('SEND', 'WAIT_DONE'):
             self._log_serial(f'MANUAL step ring={self.target_ring}')
-            self._complete_placement('MANUAL')
-        elif self.args.dry_run and self.phase == 'WAIT_DONE':
-            self.protocol.is_crane_done = True
             self._log_serial('RX crane_done(0x43) simulated')
+            self._complete_placement('MANUAL')
 
 
 def detect_candidates(detector, converter, frame, roi):
@@ -449,8 +467,13 @@ def detect_candidates(detector, converter, frame, roi):
         x1, y1, x2, y2 = box
         # 原始检测框保持全图坐标；截断框仍作为同色候选，阻止错误消歧。
         valid = (rx < x1 < x2 < rx + rw - 1 and ry < y1 < y2 < ry + rh - 1)
-        raw = detector.box_width_to_mm(box, converter) if valid else None
         material = dict(item, cx=(x1 + x2) / 2, cy=(y1 + y2) / 2)
+        raw = None
+        if valid and x2 - x1 >= 1:
+            # 与地面环使用相同的全图准心，ROI 仅筛选候选框。
+            raw = converter.material_pixel_to_mm(
+                material['cx'], material['cy'], x2 - x1,
+                reference_px=(width // 2, height // 2))
         candidates.append((material, raw))
     return materials, candidates
 
@@ -474,7 +497,7 @@ class StackPlaceTask(StackPlaceFlow):
             material_diameter_mm=args.diameter_mm)
         self.detector = create_material_detector(
             model_path=args.model, conf=args.conf, iou=args.iou,
-            center_x=self.converter.cx, center_y=self.converter.cy,
+            center_x=self.reference_px[0], center_y=self.reference_px[1],
             roi=args.roi, min_area=args.min_area)
         scale = calibration_pixel_scale(self.width)
         hough_scale = max(0.25, min(1.0, float(getattr(args, 'hough_scale', 0.5))))
@@ -544,7 +567,7 @@ def run(args):
                                        dist_coeffs=k['dist'], material_diameter_mm=args.diameter_mm)
             detector = create_material_detector(
                 model_path=args.model, conf=args.conf, iou=args.iou,
-                center_x=converter.cx, center_y=converter.cy,
+                center_x=width // 2, center_y=height // 2,
                 roi=args.roi, min_area=args.min_area)
             scale = calibration_pixel_scale(width)
             hough_scale = max(0.25, min(1.0, float(getattr(args, 'hough_scale', 0.5))))
@@ -579,16 +602,16 @@ def run(args):
             slot_order = [args.slot_colors.index(c) + 1 for c in args.order_colors]
             print('车上同色槽位顺序: ' + ' -> '.join(map(str, slot_order)))
             if args.manual_step:
-                print('手动预演：实时相机，串口关闭。按 c/空格推进一件，q 退出')
+                print('手动预演：实时相机，串口关闭。按 c/空格首次跳过对中，之后每次推进一件，q 退出')
             else:
                 print('逐帧发送 0x35 底块观测，收到 0x43 推进当前件')
         print('camera=%s %dx%d GUI=%s mode=%s' %
               (camera, width, height, gui, 'preview' if args.preview_only else
                'dry-run' if args.dry_run else 'serial'))
         if not args.manual_step:
-            print('q: quit; c/space: simulate completion ONLY in dry-run WAIT_DONE')
+            print('q: quit; c/space: simulate S1 or completion in dry-run')
         started = last_status = time.monotonic()
-        with TerminalKeyboard(args.manual_step and not gui) as keyboard:
+        with TerminalKeyboard(args.dry_run and not gui) as keyboard:
             while not flow or flow.phase not in ('DONE', 'ERROR'):
                 if args.duration and time.monotonic() - started >= args.duration:
                     print('[STOP] requested duration reached')

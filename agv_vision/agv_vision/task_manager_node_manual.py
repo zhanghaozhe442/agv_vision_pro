@@ -53,7 +53,7 @@ from std_msgs.msg import Bool, String
 from agv_vision.camera_modes import DEFAULT_MAIN_CAMERA_RES, MAIN_CAMERA_SIZES, scale_camera_roi
 from agv_vision.runtime_config import get_section
 from agv_vision.image_bridge import ImageBridge
-from agv_vision.serial_protocol import VisionObservationMixin
+from agv_vision.serial_protocol import McuState, VisionObservationMixin
 
 from agv_vision.mcu_heartbeat import HeartbeatTaskMixin, HEARTBEAT_DEFAULTS
 from agv_vision.screen_start import SCREEN_START_DEFAULTS, screen_start_qos, manual_start_control
@@ -169,6 +169,7 @@ class BridgeProtocol(VisionObservationMixin):
         self.node = node
         self.is_crane_done = False
         self.on_rx_data = None
+        self.on_mcu_state = self.on_crane_done = None
         self.preview_observations = []
 
     @property
@@ -245,7 +246,8 @@ class StagePreview:
             if flags & 1:
                 color = (255, 0, 255) if target_type != 6 else (255, 230, 60)
                 text += f'FILTERED ({x}, {y}) mm  yaw={yaw / 100:.2f} deg'
-                pixel = self.flow.converter.project_target(x, y, depth, reference)
+                right, down = (y, x) if target_type in (1, 6) else (x, y)
+                pixel = self.flow.converter.project_target(right, down, depth, reference)
                 if pixel is not None:
                     u, v = pixel
                     if 0 <= u < display.shape[1] and 0 <= v < display.shape[0]:
@@ -478,6 +480,8 @@ class TaskManagerNodeManual(HeartbeatTaskMixin, Node):
         self.sub_car_reached = self.create_subscription(Bool, '/serial_bridge/car_reached', self.car_reached_callback, 10)
         self.sub_crane_done = self.create_subscription(Bool, '/serial_bridge/crane_done', self.crane_done_callback, 10)
         self.sub_bridge_status = self.create_subscription(String, '/serial_bridge/status', self._bridge_status_callback, 10)
+        self.sub_mcu_task_state = self.create_subscription(
+            String, '/serial_bridge/mcu_task_state', self._mcu_task_state_callback, 10)
         self.sub_mcu_heartbeat = self.create_subscription(String, '/serial_bridge/mcu_heartbeat', self._mcu_heartbeat_callback, 10)
         self.sub_screen_start = self.create_subscription(
             String, '/serial_bridge/screen_start', self._screen_start_callback, screen_start_qos())
@@ -709,6 +713,19 @@ class TaskManagerNodeManual(HeartbeatTaskMixin, Node):
         except Exception as error:
             self.get_logger().warn(f'相机图像转换失败: {error}')
 
+    def _mcu_task_state_callback(self, msg):
+        handler = self.protocol.on_mcu_state
+        if self.flow is None or handler is None or not self.protocol.is_connected:
+            return
+        try:
+            state = McuState(**json.loads(msg.data))
+            if any(type(value) is not int or value < 0 for value in vars(state).values()):
+                raise ValueError('invalid 0x29 fields')
+        except (TypeError, ValueError) as error:
+            self.get_logger().warn(f'忽略无效 MCU 作业状态 {error}')
+            return
+        handler(state)
+
     def crane_done_callback(self, msg):
         if not msg.data:
             return
@@ -724,10 +741,12 @@ class TaskManagerNodeManual(HeartbeatTaskMixin, Node):
         before_color = getattr(flow, '_cur_target_color', None)
         before_sent = getattr(flow, '_awaiting_grab_feedback', None)
         last_rx = getattr(flow, '_last_crane_rx_t', 0.0)
-        received_at = time.time()
+        received_at = time.monotonic()
         self.protocol.is_crane_done = True
         if self.protocol.on_rx_data is not None:
             self.protocol.on_rx_data('crane_done', bytes.fromhex('43 ff ff 43'))
+        if self.protocol.on_crane_done is not None:
+            self.protocol.on_crane_done()
         if self.stage == 'turntable' and before_done is not None:
             if flow.done_count > before_done:
                 completed = f'{COLOR_NAMES.get(before_color, "?")}({before_color})'
@@ -965,6 +984,7 @@ class TaskManagerNodeManual(HeartbeatTaskMixin, Node):
         self._pending_stage = None
         stage_started = time.monotonic()
         self.protocol.is_crane_done, self.protocol.on_rx_data = False, None
+        self.protocol.on_mcu_state = self.protocol.on_crane_done = None
         self._manual_arrive_requested = False
         colors, positions = self._get_batch_data()
         res = self.get_parameter('main_camera_res').value
@@ -1040,6 +1060,7 @@ class TaskManagerNodeManual(HeartbeatTaskMixin, Node):
         self.flow, self.stage = None, None
         self._stage_preview = None
         self.protocol.is_crane_done, self.protocol.on_rx_data = False, None
+        self.protocol.on_mcu_state = self.protocol.on_crane_done = None
         self._manual_arrive_requested = False
 
         if stage == 'turntable':
@@ -1056,6 +1077,10 @@ class TaskManagerNodeManual(HeartbeatTaskMixin, Node):
         self._send_navigate(zone)
 
     def _step_stage(self):
+        # 完成回调已推进最后一件，即使相机停帧也要结束本站。
+        if self.flow.phase in ('round_done', 'done', 'DONE'):
+            self._finish_stage()
+            return
         if self._current_frame is None or self._consumed_frame == self._frame_number:
             received_at = getattr(self, '_last_frame_time', None)
             if (self._current_frame is None or received_at is None

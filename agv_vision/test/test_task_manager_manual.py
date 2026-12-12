@@ -2,6 +2,7 @@
 
 import contextlib
 import io
+import json
 from pathlib import Path
 import sys
 from types import SimpleNamespace
@@ -222,6 +223,11 @@ class TaskManagerManualTest(unittest.TestCase):
             n.state_machine_tick()
             self.assertEqual(n.state, manager.STATE_ALL_DONE)
 
+    def mcu_state(self, station, case, job=1, done=0, error=0, rx_time_ns=0):
+        data = dict(phase=4, station=station, case=case, job=job, done=done,
+                    error=error, nav=0, owner=0, path_id=0, rx_time_ns=rx_time_ns)
+        self.node._mcu_task_state_callback(SimpleNamespace(data=json.dumps(data)))
+
     def test_stack_uses_saved_first_layer_ring_order_and_matches_car_slots(self):
         n = self.node
         n.current_batch = 2
@@ -235,7 +241,7 @@ class TaskManagerManualTest(unittest.TestCase):
         self.assertEqual((flow.target_ring, flow.color, flow.slot), (1, 2, 2))
         self.assertEqual((flow.phase, flow.detection_color), ('ALIGN', 4))
         n.pub_serial_cmd.publish.reset_mock()
-        cx, cy = flow.alignment_center
+        cx, cy = 320., 240.
         reference = [(dict(color_id=4, cx=cx, cy=cy), (0., 0., 200.))]
         flow.step(reference)
         self.assertEqual(n.pub_serial_cmd.publish.call_args.args[0].data, 'VISION_OBS 1 1 4 0 3 0 0 0 5')
@@ -243,6 +249,8 @@ class TaskManagerManualTest(unittest.TestCase):
             flow.step(reference)
             self.assertEqual(n.pub_serial_cmd.publish.call_args.args[0].data,
                              f'VISION_OBS {seq} 1 4 1 3 0 0 0 5')
+        self.assertEqual(flow.phase, 'ALIGN')
+        self.mcu_state(5, 1)
         self.assertEqual((flow.phase, flow.detection_color), ('SEND', 2))
         target = [(dict(color_id=2, cx=50., cy=60.), (10., -20., 200.))]
         flow.step(target)
@@ -294,7 +302,8 @@ class TaskManagerManualTest(unittest.TestCase):
         n.flow.detector.box_width_to_mm = Mock(side_effect=lambda box, _: (box[0], box[1] - 60, 200))
         n._frame_number = 252
         n._step_stage()
-        self.assertEqual(n.pub_serial_cmd.publish.call_args.args[0].data, 'VISION_OBS 252 1 1 0 1 0 0 0 1')
+        self.assertEqual([c.args[0].data for c in n.pub_serial_cmd.publish.call_args_list[-2:]],
+                         ['VISION_OBS 252 1 1 0 1 0 0 0 1', 'VISION_OBS 252 1 6 0 0 0 0 0 1'])
         n.crane_done_callback(SimpleNamespace(data=True))
         self.assertEqual(n.flow.done_count, 0)
 
@@ -306,7 +315,7 @@ class TaskManagerManualTest(unittest.TestCase):
         n._frame_number = 255
         n._step_stage()
         self.assertEqual([call.args[0].data for call in n.pub_serial_cmd.publish.call_args_list],
-                         ['VISION_OBS 255 1 1 1 1 120 -30 0 1', 'VISION_OBS 255 1 6 1 0 150 -30 0 1'])
+                         ['VISION_OBS 255 1 1 1 1 -30 120 0 1', 'VISION_OBS 255 1 6 1 0 -30 150 0 1'])
         n.crane_done_callback(SimpleNamespace(data=True))
         n.flow.detector.detect_all.return_value = [materials[1]]
         n._frame_number = 256
@@ -314,47 +323,53 @@ class TaskManagerManualTest(unittest.TestCase):
         self.assertEqual(n.pub_serial_cmd.publish.call_args.args[0].data, 'VISION_OBS 0 2 1 0 2 0 0 0 1')
         n._frame_number = 257
         n._step_stage()
-        self.assertEqual(n.pub_serial_cmd.publish.call_args.args[0].data, 'VISION_OBS 1 2 1 1 2 180 -30 0 1')
+        self.assertEqual(n.pub_serial_cmd.publish.call_args.args[0].data, 'VISION_OBS 1 2 1 1 2 -30 180 0 1')
 
-    def test_in_station_centers_ring_two_before_reporting_placement_target(self):
+    def test_placement_uses_mcu_state_and_finishes_without_camera_frames(self):
         n = self.node
-
-        def step():
-            n._frame_number += 1
-            n._step_stage()
-            return n.pub_serial_cmd.publish.call_args.args[0].data
-
-        def check_placement(stage, station, target_xy):
+        n._slot_colors = [4, 5, 2]
+        for stage, station in [('process', 2), ('repository', 4)]:
             n._start_stage(stage)
             flow = n.flow
             self.addCleanup(flow.close)
             n._stage_preview.draw = Mock(return_value=n._current_frame)
             flow.detector.process_frame = Mock(return_value={})
-            flow._detect_slots = Mock(return_value={2: (0, 0), 3: target_xy})
-            flow._slot_px = {2: (flow.detector.center_x, flow.detector.center_y)}
-            first = n._frame_number + 1
-            self.assertEqual(step(), f'VISION_OBS {first} 1 2 0 2 0 0 0 {station}')
-            for seq in range(first + 1, first + 4):
-                self.assertEqual(step(), f'VISION_OBS {seq} 1 2 1 2 0 0 0 {station}')
-            self.assertEqual(step(), f'VISION_OBS {first + 4} 1 2 0 3 0 0 0 {station}')
-            x, y = target_xy
-            self.assertEqual(step(), f'VISION_OBS {first + 5} 1 2 1 3 {x} {y} 0 {station}')
-            return flow
-
-        n._frame_number = 42
-        flow = check_placement('process', 2, (123, -34))
-        self.assertTrue(flow._waiting_done)
-
-        flow.phase = 'grab'
-        flow._reset_ring_state()
-        flow.material_detector.detect_all = Mock(return_value=[dict(color_id=4, conf=.95, box=(20, 30, 40, 60))])
-        flow.material_detector.box_width_to_mm = Mock(return_value=(20., -18., 200.))
-        self.assertEqual(step(), 'VISION_OBS 49 1 3 0 1 0 0 0 3')
-        self.assertEqual(step(), 'VISION_OBS 50 1 3 1 1 20 -18 0 3')
-
-        n._slot_colors = [4, 5, 2]
-        flow = check_placement('repository', 4, (56, 78))
-        self.assertTrue(flow._place_sent)
+            flow._detect_slots = Mock(return_value={2: (0, 0), 3: (56, 78)})
+            self.mcu_state(station, 0)
+            for _ in range(7):
+                n._frame_number += 1
+                n._step_stage()
+            self.assertEqual(n.pub_serial_cmd.publish.call_args.args[0].data,
+                             f'VISION_OBS {n._frame_number} 1 2 1 2 0 0 0 {station}')
+            self.mcu_state(station, 2, error=1)
+            self.mcu_state(station, 2, rx_time_ns=1)
+            self.mcu_state(5, 2)
+            n.crane_done_callback(SimpleNamespace(data=True))
+            self.assertEqual(flow.place_count, 0)
+            self.mcu_state(station, 2)
+            self.assertFalse(flow.centering.active)
+            for count in range(1, 4):
+                self.mcu_state(station, 4, count, count)
+                self.assertEqual(flow.place_count, count - 1)
+                n.crane_done_callback(SimpleNamespace(data=True))
+                self.assertEqual(flow.place_count, count)
+            self.assertFalse(n.protocol.is_crane_done)
+            if stage == 'process':
+                self.assertEqual(flow.phase, 'grab')
+                flow.material_detector.detect_all = Mock(return_value=[
+                    dict(color_id=4, conf=.95, box=(20, 30, 40, 60))])
+                flow.material_detector.box_width_to_mm = Mock(return_value=(20., -18., 200.))
+                for _ in range(2):
+                    n._frame_number += 1
+                    n._step_stage()
+                self.assertEqual(n.pub_serial_cmd.publish.call_args.args[0].data,
+                                 f'VISION_OBS {n._frame_number} 1 3 1 1 20 -18 0 3')
+                n.crane_done_callback(SimpleNamespace(data=True))
+                self.assertEqual(flow.grab_count, 1)
+            else:
+                n._step_stage()
+                self.assertIsNone(n.flow)
+                self.assertEqual(n.current_batch, 2)
 
     def test_task_cmd_callback(self):
         n = self.node
@@ -440,7 +455,6 @@ class TaskManagerManualTest(unittest.TestCase):
             self.assertFalse(n.protocol.is_crane_done)
             self.assertEqual(n.flow.done_count, 0)
 
-            # 非 turntable 阶段（process/repository/stack）收到 0x43：置位并立即发布状态日志
             tt = n.modules[0]
             n.flow.phase = tt.PHASE_CRANE
             n.flow._awaiting_grab_feedback = True
@@ -448,13 +462,11 @@ class TaskManagerManualTest(unittest.TestCase):
             n.crane_done_callback(SimpleNamespace(data=True))
             self.assertEqual(n.flow.done_count, 1)
 
-            n.stage = 'process'
-            n.state = 'b1_process'
-            n.flow = SimpleNamespace(phase='place')
-            n.protocol.on_rx_data = None
+            n._start_stage('process')
+            self.addCleanup(n.flow.close)
             n.crane_done_callback(SimpleNamespace(data=True))
-            self.assertTrue(n.protocol.is_crane_done)
-            n._publish_status.assert_called_with('b1_process: rx_crane_done(0x43) phase=place')
+            self.assertFalse(n.protocol.is_crane_done)
+            self.assertEqual(n.flow.place_count, 0)
 
 
 if __name__ == '__main__':

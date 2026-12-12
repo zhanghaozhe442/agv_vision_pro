@@ -6,33 +6,22 @@
 
 YOLO 只处理固定 ROI 区域，微调目标由检测到的物块中心计算。
 
-闭环流程 (--seq "1 2 3+321"):
-  1) 逐帧发送当前颜色的物块中心。同色取最下方，三块同框时可另发圆心，沿用图像帧号。
-  2) 当前物料的有效观测发送成功后才接受 0x43，每次完成只推进一件。
-  3) 抓完目标序列后进入 DONE。
-
-  --seq 格式: "颜色序列+车上槽位序列", 例:
-    "1 2 3+321"  先抓1->环3, 再抓2->环2, 最后抓3->环1
-    "123+321"    等价 (颜色/车上槽位逐位解析)
-  未指定颜色顺序时，持续跟踪 --color 指定的颜色。
+首件同时报告物块和圆心。三料同框时用外接圆，部分可见时用供料轨迹拟合。
+按任务色顺序装入车槽 1/2/3，每件等待 0x43。
 
 用法:
-  python turntable_grab.py --seq "1 2 3+321"
-  python turntable_grab.py --order "1 2 3" --task "123+321"
-  python turntable_grab.py 3 /dev/ttyUSB0 --seq "1 2 3+321"
-  python turntable_grab.py --web   # 无桌面/SSH: 浏览器看画面并点按钮
+  python turntable_grab.py --task "412+321+214+312" --batch 1
+  python turntable_grab.py 3 /dev/ttyUSB0 --seq "421+123"
+  python turntable_grab.py --order "4 2 1" --web
 
 常用选项:
-  --seq "1 2 3+321"  顺序抓取: 颜色序列 + 车上槽位序列 (推荐)
-  --order "1 2 3"    只给颜色序列 (车上槽位用 --task / 默认映射)
-  --count N          闭环抓取物块个数 (默认3; 给 --seq/--order 时=序列长度)
   --res 320|640|1920      分辨率宽度 (默认使用配置文件的 camera.main_camera_res)
   --model PATH       YOLO onnx 模型路径 (默认项目根目录 best.onnx)
   --conf 0.25        YOLO 置信度阈值
   --iou 0.45         YOLO NMS IoU 阈值
   --min-area N       物块检测框等效面积过滤 (默认: 320=200, 640=800)
-  --task "123+321"   任务码, 决定 颜色->车上槽位 映射 (默认 123+321)
-  --stable-frames 3  三块同框时，圆心需要连续稳定的帧数
+  --task CODE        四组任务码，按 --batch 选择颜色顺序
+  --stable-frames 3  圆心需要连续稳定的帧数
   --smooth-alpha 0.4 Kalman 响应系数 (1.0=坐标直通)
   --ros / --no-ros   启用/禁用ROS2串口收发记录话题
 
@@ -48,6 +37,7 @@ YOLO 只处理固定 ROI 区域，微调目标由检测到的物块中心计算�
 """
 
 import argparse
+from collections import deque
 import math
 import os
 from pathlib import Path
@@ -72,7 +62,7 @@ from agv_vision.coord_converter import CoordConverter, INTRINSICS, calibration_p
 from agv_vision.runtime_config import get_section
 from agv_vision.detection_filter import DetectionFilter
 from agv_vision.serial_protocol import STM32Protocol
-from agv_vision.task_code import parse_task_code, turntable_task_slots
+from agv_vision.task_code import turntable_task_slots
 
 from agv_vision.tasks.camera_utils import (
     open_camera,
@@ -94,14 +84,14 @@ COLOR_BGR = {
     6: (255, 200, 0),
 }
 
-# 颜色编号 -> 目标车上槽位 (123 对应 321): 1红->3, 2黄->2, 3蓝->1
-COLOR_TO_RING = {1: 3, 2: 2, 3: 1}
+# 赛题规定三个供料点沿 Φ200 mm 的圆均布。
+FEED_RADIUS_MM = 100.0
 
 # 0x42 SELECT_RING 已停用；保留常量仅为方便恢复。
 SELECT_RING_REPEAT = 10
 
 # 一次抓取下位机会连发多帧 0x43, 该时间窗内的重复帧只推进一次 (秒)
-CRANE_DONE_DEBOUNCE = 3.0
+CRANE_DONE_DEBOUNCE = 0.050
 
 # 下位机回传帧 -> 日志文字
 RX_LABELS = {
@@ -156,8 +146,8 @@ def parse_args(argv):
     p.add_argument('--order', default=None,
                    help='自动抓取顺序 "3 1 2" (颜色编号 1-6, 空格分隔)')
     p.add_argument('--seq', default=None,
-                   help='顺序抓取 "颜色序列+车上槽位序列", 如 "1 2 3+321" '
-                        '(先抓1->环3, 再抓2->环2, 最后抓3->环1)')
+                   help='顺序抓取 "颜色序列+车上槽位序列", 如 "4 2 1+123" '
+                        '(依次抓4、2、1到车槽1、2、3)')
     p.add_argument('--count', type=int, default=3,
                    help='闭环抓取物块个数 (默认3)')
     p.add_argument('--task', default=None,
@@ -165,7 +155,7 @@ def parse_args(argv):
     p.add_argument('--batch', type=int, choices=(1, 2), default=1,
                    help='四组任务码选择批次；车槽按该批颜色顺序编号1/2/3')
     p.add_argument('--stable-frames', '--dz-frames', type=int, default=3,
-                   help='三块同框时，圆心需要连续稳定的帧数 (默认3)')
+                   help='圆心需要连续稳定的帧数 (默认3)')
     p.add_argument('--target-xy', type=float, nargs=2, help=argparse.SUPPRESS)
     p.add_argument('--deadzone', type=float, help=argparse.SUPPRESS)
     p.add_argument('--smooth-alpha', type=float, default=0.4,
@@ -197,64 +187,48 @@ def parse_args(argv):
     if args.count < 1:
         print(f'⚠️  无效 --count {args.count} (需>=1), 使用 3')
         args.count = 3
-    args.order = parse_order(args.order)
+    if args.seq and (args.task or args.order):
+        p.error('--seq 与 --task/--order 只能选择一种任务来源')
+    if args.order:
+        args.order = parse_order(args.order)
+        if not args.order:
+            p.error('--order 需要明确的颜色顺序')
     args.task_map = parse_task(args.task, batch=args.batch)
     if args.task is not None:
         if args.task_map is None:
             p.error('--task 必须是有效四组比赛码或两组独立调试槽位表')
-        parsed_task = parse_task_code(args.task)
-        if parsed_task is not None and args.order is None:
-            args.order = list(parsed_task[f'batch{args.batch}_colors'])
-    if args.seq:
-        seq_order, seq_map = parse_seq(args.seq)
-        if seq_order:
-            args.order = seq_order
-            args.count = len(seq_order)
-            if seq_map:
-                args.task_map = seq_map
+        colors = list(args.task_map)
+        if args.order is not None and args.order != colors:
+            p.error('--order 与 --task 颜色顺序冲突')
+        args.order = colors
+    if args.seq is not None:
+        args.order, args.task_map = parse_seq(args.seq)
+        if not args.order:
+            p.error('--seq 需要颜色顺序和对应车槽，例如 421+123')
+    if args.order:
+        args.count = len(args.order)
+        if args.count > 3 or len(set(args.order)) != args.count:
+            p.error('每批需要 1~3 个不同的颜色')
+        expected = {color: slot for slot, color in enumerate(args.order, 1)}
+        if args.task_map and args.task_map != expected:
+            p.error('车槽须按抓取顺序填写 1/2/3，例如 421+123')
+        args.task_map = expected
     args.smooth_alpha = check_smooth_alpha(args.smooth_alpha)
     return args
 
 
 def parse_seq(seq_str):
-    """解析 "--seq 1 2 3+321" 为 (颜色序列, {颜色:车上槽位})
-
-    格式: "颜色序列+车上槽位序列", 两段都逐位/逐项取 1 位数字:
-      "1 2 3+321" -> ([1,2,3], {1:3, 2:2, 3:1})
-      "123+321"   -> 同上
-    只给颜色段 (无 '+') 时映射为空, 由默认映射/--task 决定。
-    非法输入返回 (None, None)。
-    """
-    cleaned = ''.join(c for c in str(seq_str) if c.isdigit() or c in '+ ')
-    parts = [p for p in cleaned.split('+') if p.strip()]
-    if not parts:
-        print(f'⚠️  --seq 格式错误: "{seq_str}"')
+    """独立脚本使用显式的颜色序列和车槽序列。"""
+    parts = ''.join(seq_str.split()).split('+')
+    if len(parts) != 2:
         return None, None
-
-    def _digits(s):
-        return [int(ch) for ch in s if ch.isdigit()]
-
-    colors = _digits(parts[0])
-    colors = [c for c in colors if c in COLOR_NAMES]
-    if not colors:
-        print(f'⚠️  --seq 未解析出有效颜色: "{seq_str}"')
+    colors, slots = parts
+    if (not colors or len(colors) != len(slots)
+            or any(c not in '123456' for c in colors)
+            or any(c not in '123' for c in slots)):
         return None, None
-
-    mapping = {}
-    if len(parts) >= 2:
-        rings = _digits(parts[1])
-        for c, r in zip(colors, rings):
-            if 1 <= r <= 3:
-                mapping[c] = r
-            else:
-                print(f'⚠️  --seq 忽略无效车上槽位: 颜色{c} 车上槽位{r}')
-
-    desc = ' -> '.join(
-        f'{COLOR_NAMES[c]}({c})'
-        + (f'[环{mapping[c]}]' if c in mapping else '')
-        for c in colors)
-    print(f'✅ 顺序抓取: {desc}')
-    return colors, mapping
+    order = list(map(int, colors))
+    return order, dict(zip(order, map(int, slots)))
 
 
 def parse_order(order_str):
@@ -404,14 +378,11 @@ class MergeTurntableLoop:
         if not 1 <= self.total_count <= 3:
             raise ValueError('0x35 转盘每批必须包含 1~3 件物料')
         self.done_count = 0                  # 已抓取个数 (=当前顺序下标)
-        self.color_to_ring = dict(args.task_map or COLOR_TO_RING)
-        if self.seq_mode:
-            used_slots = {self.color_to_ring[color] for color in self.order
-                          if color in self.color_to_ring}
-            free_slots = iter(slot for slot in (1, 2, 3) if slot not in used_slots)
-            for color in self.order:
-                if color not in self.color_to_ring:
-                    self.color_to_ring[color] = next(free_slots)
+        self.color_to_ring = {color: slot for slot, color in enumerate(self.order or (), 1)}
+        if args.task_map and args.task_map != self.color_to_ring:
+            raise ValueError('车上槽位与任务顺序不一致')
+        if protocol is None and not self.seq_mode and not args.manual_step:
+            raise ValueError('独立运行请指定 --task、--seq 或 --order')
 
         self.stable_frames_required = max(1, args.stable_frames)
         turntable_cfg = get_section('turntable_vision')
@@ -558,12 +529,16 @@ class MergeTurntableLoop:
             self._material_filter.jump_mm, TURNTABLE_PREDICTION_SEC,
             min_samples=TURNTABLE_PREDICTION_SAMPLES)
         self._using_prediction = False
+        self._arc_samples = deque(maxlen=180)
+        self._mcu_state = None
+        self._state_since_ns = time.monotonic_ns()
+        self._center_visible = False
         self._center_filter = DetectionFilter()
         self._center_filter.confirm_frames = max(self._center_filter.confirm_frames,
                                                  self.stable_frames_required)
         self._center_filter.jump_mm = self.max_size_mm
         self._xyz_smooth = None
-        self._last_crane_rx_t = 0.0     # 上次接受 0x43 的时刻 (重复帧抑制)
+        self._last_crane_rx_t = float('-inf')     # 上次接受 0x43 的时刻 (重复帧抑制)
 
         self.ros_pub = ros_pub
         self._bind_serial_callbacks()
@@ -571,6 +546,19 @@ class MergeTurntableLoop:
     def _bind_serial_callbacks(self):
         # 将下位机回包发布到 ROS 话题，并处理抓取完成事件。
         self.stm32.on_rx_data = self._on_rx_data
+        self.stm32.on_mcu_state = self._on_mcu_state
+
+    def _on_mcu_state(self, state):
+        with self._state_lock:
+            if self._closed or state.station != 1 or state.error:
+                return
+            if state.rx_time_ns:
+                if state.rx_time_ns <= self._state_since_ns:
+                    return
+                self._state_since_ns = state.rx_time_ns
+            if state.case != 1:
+                self._arc_samples.clear()
+            self._mcu_state = state
 
     def step_frame(self, frame, frame_seq=None):
         """每帧作业与串口完成回调串行，避免换色期间重用旧目标。"""
@@ -601,8 +589,11 @@ class MergeTurntableLoop:
                     or self.phase != PHASE_CRANE
                     or not self._awaiting_grab_feedback):
                 return False
-            now = time.time()
-            if now - self._last_crane_rx_t < CRANE_DONE_DEBOUNCE:
+            now = time.monotonic()
+            state = self._mcu_state
+            confirmed = (state is not None and state.done == self.done_count + 1
+                         and state.job in (self.done_count + 1, self.done_count + 2))
+            if not confirmed and now - self._last_crane_rx_t < CRANE_DONE_DEBOUNCE:
                 return False
             self._last_crane_rx_t = now
             self._on_crane_done()
@@ -661,11 +652,11 @@ class MergeTurntableLoop:
         """mm 坐标 -> 畸变图像像素坐标 (可视化用)
 
         与 CoordConverter.material_pixel_to_mm 严格互逆: 用针孔+畸变模型
-        正投影 (X/Z, Y/Z, 1), 使平滑坐标落在检测框中心时 marker 重合。
+        正投影 (Y/Z, X/Z, 1), 使平滑坐标落在检测框中心时 marker 重合。
         """
         if z <= 1e-6:
             return None
-        obj = np.array([[[x / z, y / z, 1.0]]], dtype=np.float64)
+        obj = np.array([[[y / z, x / z, 1.0]]], dtype=np.float64)
         pt, _ = cv2.projectPoints(obj, np.zeros(3), np.zeros(3),
                                   self.converter.K, self.converter.dist_coeffs)
         return int(round(pt[0, 0, 0])), int(round(pt[0, 0, 1]))
@@ -697,7 +688,9 @@ class MergeTurntableLoop:
         xyz = self.detector.box_width_to_mm(mat['box'], self.converter)
         if xyz is None or not all(math.isfinite(value) for value in xyz) or xyz[2] <= 0:
             return None
-        return xyz
+        # 相机坐标为右、下。原料站串口约定 X 向下、Y 向右。
+        right, down, depth = xyz
+        return down, right, depth
 
     def _pick_bottom_from(self, mats):
         """从检测结果列表中取位置最靠下(v 最大)者
@@ -720,15 +713,10 @@ class MergeTurntableLoop:
 
     @staticmethod
     def _alignment_center(points):
-        if not points:
+        if len(points) != 3:
             return None
         x, y, z = points[0]
-        if len(points) == 1:
-            return points[0]
         ax, ay, az = points[1]
-        if len(points) == 2:
-            return (x + ax) / 2, (y + ay) / 2, (z + az) / 2
-
         bx, by, bz = points[2]
         ax, ay = ax - x, ay - y
         bx, by = bx - x, by - y
@@ -784,31 +772,62 @@ class MergeTurntableLoop:
         source = ' predict' if self._using_prediction else ''
         self._pub_tx('VISION_OBS(0x35)', f'job={job} slot={slot} color={color} xy={xy}{source}', sent)
 
-        points = self._turntable_points()
-        center_xyz = self._alignment_center(points) if len(points) == 3 else None
-        center = self._center_filter.update(center_xyz[:2] if center_xyz is not None else None)
-        if center is not None:
-            center_sent = self.stm32.observe(1, job, 6, 0, xy=center, depth_mm=center_xyz[2])
+        if job == 1:
+            center_xyz = self._turntable_center()
+            center = self._center_filter.update(center_xyz[:2] if center_xyz is not None else None)
+            self._center_visible = center is not None
+            depth = center_xyz[2] if center is not None else None
+            center_sent = self.stm32.observe(1, job, 6, 0, xy=center, depth_mm=depth)
             self._pub_tx('VISION_OBS(0x35)', f'job={job} type=6 label=0 xy={center}', center_sent)
         return self.last_mm
 
-    def _turntable_points(self):
+    def _turntable_center(self):
         by_color = {}
         for mat in self._materials:
             color = mat['color_id']
             if not self.seq_mode or color in self.order:
                 by_color.setdefault(color, []).append(mat)
-        if len(by_color) < 3:
-            return []
+        points = []
+        for materials in by_color.values():
+            if len(materials) == 1:
+                xyz = self._mat_xyz(materials[0])
+                if xyz is not None:
+                    points.append(xyz)
+        if len(points) == 3:
+            self._arc_samples.clear()
+            return self._alignment_center(points)
+        if self._mcu_state is not None and self._mcu_state.case != 1:
+            return None
+        if not points or len(points) > 2:
+            return None
 
-        points = {}
-        for color, materials in by_color.items():
-            _, xyz = self._pick_bottom_from(materials)
-            if xyz is not None:
-                points[color] = xyz
-            if len(points) == 3:
-                break
-        return [points[color] for color in sorted(points)]
+        # 观察位固定时，同一供料圆上的运动轨迹可补足缺失的物料。
+        now = time.monotonic()
+        while self._arc_samples and now - self._arc_samples[0][0] > 3.0:
+            self._arc_samples.popleft()
+        for point in points:
+            self._arc_samples.append((now, point))
+        if len(self._arc_samples) < 6:
+            return None
+        samples = np.array([point for _, point in self._arc_samples])
+        xy = samples[:, :2]
+        # 静止点、短弧和两个固定点不能唯一确定可靠的圆心。
+        if np.ptp(samples[:, 2]) > 0.10 * np.median(samples[:, 2]):
+            return None
+        mean = xy.mean(axis=0)
+        offsets = xy - mean
+        if np.max(np.linalg.norm(offsets, axis=1)) < FEED_RADIUS_MM / 2:
+            return None
+        delta, _, rank, singular = np.linalg.lstsq(
+            2 * offsets, np.sum(offsets ** 2, axis=1), rcond=None)
+        if rank < 2 or singular[1] < 0.1 * singular[0]:
+            return None
+        center = mean + delta
+        radii = np.linalg.norm(xy - center, axis=1)
+        if (abs(np.mean(radii) - FEED_RADIUS_MM) > 0.1 * FEED_RADIUS_MM
+                or np.std(radii) > self.max_size_mm):
+            return None
+        return float(center[0]), float(center[1]), float(np.median(samples[:, 2]))
 
     def _start_color_grab(self):
         self._awaiting_grab_feedback = False
@@ -827,6 +846,8 @@ class MergeTurntableLoop:
         label = f'{COLOR_NAMES[color]}({color}) [{self.done_count + 1}/{self.total_count}]'
         detail = ('waiting crane_done (0x43)' if self._awaiting_grab_feedback
                   else 'waiting for visible target and successful send')
+        if self.done_count == 0 and not self._center_visible:
+            detail += ' / waiting for turntable center'
         if self._using_prediction:
             detail += ' predict'
         self._stream_reason = f'{label}: {detail}'
@@ -847,6 +868,7 @@ class MergeTurntableLoop:
 
             self._reset_smooth()
             self._center_filter.reset()
+            self._arc_samples.clear()
             self._raw_xyz = None
 
             self.done_count += 1
@@ -960,10 +982,14 @@ class MergeTurntableLoop:
             self.last_mm = None
             self.last_dist = 0.0
             self.done_count = 0
+            self._mcu_state = None
+            self._state_since_ns = time.monotonic_ns()
+            self._last_crane_rx_t = float('-inf')
             self._cur_target_color = (self.order[0] if self.seq_mode
                                       else self.target_color)
             self._reset_smooth()
             self._center_filter.reset()
+            self._arc_samples.clear()
             self._stream_reason = 'waiting target visible...'
             print(f'↺ 已重置，计数归零 [0/{self.total_count}]')
 
@@ -988,7 +1014,7 @@ class MergeTurntableLoop:
         print(f'✅ YOLO ROI: y={self.roi_y}..{self.height}px, {mode_desc}')
         print(f'✅ 坐标原点: 相机主点 '
               f'({self.converter.cx:.1f},{self.converter.cy:.1f})px')
-        print(f'✅ 三块同框后，圆心连续 {self.stable_frames_required} 帧相距 '
+        print(f'✅ 圆心连续 {self.stable_frames_required} 帧相距 '
               f'≤ {self.max_size_mm:g} mm 时附发圆心')
         if self.manual_step:
             print('手动预演：实时相机，串口关闭。按 c/空格推进一件，r 重置，q 退出')
@@ -1032,7 +1058,7 @@ class MergeTurntableLoop:
                 save_raw_snapshot(frame, 'tt_snapshot')
             elif key == ord('r'):
                 self.reset_round()
-            elif key == ord('f'):
+            elif key == ord('f') and not self.stm32.is_connected:
                 self._force_advance()
             elif ((key == ord('c') or (self.manual_step and key == ord(' ')))
                   and not self.stm32.is_connected):
@@ -1074,6 +1100,7 @@ class MergeTurntableLoop:
             self._closed = True
             self._awaiting_grab_feedback = False
         self.stm32.on_rx_data = None
+        self.stm32.on_mcu_state = None
         self.stm32.disconnect()
         if self.cap is not None:
             self.cap.release()
@@ -1085,6 +1112,8 @@ class MergeTurntableLoop:
 
 def main():
     args = parse_args(sys.argv[1:])
+    if not args.order and not args.manual_step:
+        raise SystemExit('独立运行请指定 --task、--seq 或 --order，例如 --seq 421+123')
 
     ros_pub = None
     enable_ros = (not args.no_ros) and (args.ros or ros_available())
@@ -1114,7 +1143,7 @@ def main():
         tuner = MergeTurntableLoop(args, ros_pub=ros_pub)
         tuner.web = viewer
         tuner.show_window = (not args.no_window) and has_gui and not args.web
-        with TerminalKeyboard(args.manual_step and not tuner.show_window) as keyboard:
+        with TerminalKeyboard(not tuner.show_window) as keyboard:
             tuner.run(keyboard)
     except KeyboardInterrupt:
         print('\n✅ 程序退出')

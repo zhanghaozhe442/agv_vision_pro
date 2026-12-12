@@ -1,30 +1,56 @@
-"""2 号参考目标的进站对中判定。"""
+"""以 MCU 的 0x29 确认进站参考对齐，件数只由 0x43 推进。"""
 
-from agv_vision.runtime_config import ring_deadzone_size
+import threading
+import time
+from functools import wraps
 
 
 CENTER_RING = 2
-CENTER_FRAMES = 3
+DUPLICATE_SECONDS = 0.050
+
+
+def serialized(method):
+    """串口回调和主循环共享工位状态，同一事件只能消费一次。"""
+    @wraps(method)
+    def locked(self, *args, **kwargs):
+        with self.centering.lock:
+            return method(self, *args, **kwargs)
+    return locked
 
 
 class RingCentering:
-    def __init__(self):
-        self.half_width, self.half_height = (size / 2 for size in ring_deadzone_size())
+    def __init__(self, station):
+        self.station = station
+        self.lock = threading.RLock()
         self.reset()
 
     def reset(self):
-        self.frames = 0
-        self.last_seq = None
+        self.active = True
+        self.last_state_ns = time.monotonic_ns()
+        self.last_done_at = float('-inf')
+        self.state = None
 
-    @property
-    def active(self):
-        return self.frames < CENTER_FRAMES
+    def update(self, state):
+        if state.station != self.station or state.error:
+            return False
+        if state.rx_time_ns:
+            if state.rx_time_ns <= self.last_state_ns:
+                return False
+            self.last_state_ns = state.rx_time_ns
+        self.state = state
+        # P1 已取消。码垛只在 S1 开始第一件示教，后续换件仍等 0x43。
+        cases = (1,) if self.station == 5 else (2, 3, 4)
+        if self.active and state.case in cases and state.job in (0, 1) and state.done == 0:
+            self.active = False
+            return True
+        return False
 
-    def update(self, seq, point, reference):
-        if seq != self.last_seq:
-            self.last_seq = seq
-            centered = (point is not None
-                        and abs(point[0] - reference[0]) <= self.half_width
-                        and abs(point[1] - reference[1]) <= self.half_height)
-            self.frames = self.frames + 1 if centered else 0
-        return f'ring{CENTER_RING} centering {self.frames}/{CENTER_FRAMES}'
+    def accept_placement(self, completed):
+        if self.active:
+            return False
+        now = time.monotonic()
+        # 0x43 本身没有件号，紧邻重复帧只有在 MCU 已确认新完成数时才放行。
+        if now - self.last_done_at < DUPLICATE_SECONDS and self.state.done <= completed:
+            return False
+        self.last_done_at = now
+        return True
