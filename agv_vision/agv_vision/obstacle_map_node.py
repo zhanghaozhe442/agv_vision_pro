@@ -19,7 +19,7 @@ from sensor_msgs.msg import ChannelFloat32, Image, PointCloud
 
 from agv_vision.image_bridge import ImageBridge
 from agv_vision.obstacle_mapping import CylinderRanger, GRID_SIZE, ObstacleGrid, PlanarPose
-from agv_vision.paths import package_share
+from agv_vision.paths import obstacle_model_path
 from agv_vision.yolo_detector import YoloDetector
 
 
@@ -31,7 +31,7 @@ class ObstacleMapNode(Node):
     def __init__(self):
         super().__init__('obstacle_map_node')
         params = self.declare_parameters('', [
-            ('model_path', str(package_share() / 'models' / 'black_cylinder_yolo26n.onnx')),
+            ('model_path', obstacle_model_path()),
             ('confidence', .15),
             ('nms_iou', .45),
             ('inference_hz', 8.0),

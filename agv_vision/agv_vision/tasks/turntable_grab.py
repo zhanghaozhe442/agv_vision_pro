@@ -2,7 +2,7 @@
 """
 转盘顺序抓取，使用 0x35 发送物料与转盘圆心观测。
 
-物块识别: YOLO (best.onnx, agv_vision/yolo_detector.py)
+物块识别: YOLO，NX 默认近距 v2 TensorRT 引擎
 
 YOLO 只处理固定 ROI 区域，微调目标由检测到的物块中心计算。
 
@@ -16,7 +16,7 @@ YOLO 只处理固定 ROI 区域，微调目标由检测到的物块中心计算�
 
 常用选项:
   --res 320|640|1920      分辨率宽度 (默认使用配置文件的 camera.main_camera_res)
-  --model PATH       YOLO onnx 模型路径 (默认项目根目录 best.onnx)
+  --model PATH       指定 YOLO .engine 或 .onnx 模型
   --conf 0.25        YOLO 置信度阈值
   --iou 0.45         YOLO NMS IoU 阈值
   --min-area N       物块检测框等效面积过滤 (默认: 320=200, 640=800)
@@ -32,7 +32,7 @@ YOLO 只处理固定 ROI 区域，微调目标由检测到的物块中心计算�
 按键:
   r 重置本轮   1-6 选择单色模式的目标色
   f    强制推进当前件
-  c    串口未连接时模拟 crane_done
+  c/空格  手动推进当前件，串口保持连接
   s 保存原图   q 退出
 """
 
@@ -64,6 +64,7 @@ from agv_vision.detection_filter import DetectionFilter
 from agv_vision.serial_protocol import STM32Protocol
 from agv_vision.task_code import turntable_task_slots
 
+from agv_vision.tasks.manual_step import STEP_KEYS, StepGuard
 from agv_vision.tasks.camera_utils import (
     open_camera,
     set_camera_resolution,
@@ -86,6 +87,10 @@ COLOR_BGR = {
 
 # 赛题规定三个供料点沿 Φ200 mm 的圆均布。
 FEED_RADIUS_MM = 100.0
+
+CIRCLE_PREVIEW_ANGLES = np.linspace(0.0, 2.0 * np.pi, 64, endpoint=False)
+CIRCLE_PREVIEW_POINTS = np.column_stack(
+    (np.cos(CIRCLE_PREVIEW_ANGLES), np.sin(CIRCLE_PREVIEW_ANGLES)))
 
 # 0x42 SELECT_RING 已停用；保留常量仅为方便恢复。
 SELECT_RING_REPEAT = 10
@@ -133,7 +138,7 @@ def parse_args(argv):
     p.add_argument('--res', type=int, choices=MAIN_CAMERA_SIZES, default=DEFAULT_MAIN_CAMERA_RES,
                    help='分辨率宽度 (配置默认 %(default)s)')
     p.add_argument('--model', default=yolo_model_path(),
-                   help='YOLO onnx 模型路径 (默认项目根目录 best.onnx)')
+                   help='原料 YOLO 模型，NX 默认近距 v2 TensorRT 引擎 (默认 %(default)s)')
     p.add_argument('--conf', type=float, default=0.35,
                    help='YOLO 置信度阈值 (默认0.25)')
     p.add_argument('--iou', type=float, default=0.45,
@@ -366,6 +371,7 @@ class MergeTurntableLoop:
         self.web = None
         self.show_window = True
         self._state_lock = threading.RLock()
+        self.step_guard = StepGuard()
         self._closed = False
         self._awaiting_grab_feedback = False
         self.camera_index = args.camera
@@ -442,6 +448,7 @@ class MergeTurntableLoop:
                     center_y=self.converter.cy,
                     roi=self.detect_roi,
                     min_area=args.min_area,
+                    max_area=math.inf,
                 )
             else:
                 self.detector = create_material_detector(
@@ -458,11 +465,13 @@ class MergeTurntableLoop:
             self.detector = detector
             if hasattr(self.detector, 'conf'):
                 self.detector.conf, self.detector.iou = args.conf, args.iou
+            if getattr(self.detector, 'backend', None) in ('opencv', 'tensorrt'):
+                self.detector.max_area = math.inf
             self.detector.min_area = args.min_area
             self.detector.set_center(self.converter.cx, self.converter.cy)
             self.detector.set_roi(self.detect_roi)
-        print(f'✅ YOLO 模型已加载: {args.model} '
-              f'(conf={args.conf}, iou={args.iou})')
+        print(f'原料模型 {args.model} '
+              f'({getattr(self.detector, "backend", "hsv")}, conf={args.conf}, iou={args.iou})')
 
         # ---- 串口: 手动指定优先; 未指定 / 打开失败时自动搜索 ----
         self.manual_step = protocol is None and getattr(args, 'manual_step', False)
@@ -533,6 +542,7 @@ class MergeTurntableLoop:
         self._mcu_state = None
         self._state_since_ns = time.monotonic_ns()
         self._center_visible = False
+        self._center_preview = None
         self._center_filter = DetectionFilter()
         self._center_filter.confirm_frames = max(self._center_filter.confirm_frames,
                                                  self.stable_frames_required)
@@ -568,6 +578,7 @@ class MergeTurntableLoop:
             if self.stm32.is_crane_done:
                 self._on_crane_done_rx()
             self._materials = []
+            self._center_preview = None
             self.stm32.begin_vision_frame((self.width, self.height), frame_seq)
             if self.phase == PHASE_CRANE:
                 self.step_crane(frame)
@@ -594,6 +605,8 @@ class MergeTurntableLoop:
             confirmed = (state is not None and state.done == self.done_count + 1
                          and state.job in (self.done_count + 1, self.done_count + 2))
             if not confirmed and now - self._last_crane_rx_t < CRANE_DONE_DEBOUNCE:
+                return False
+            if not self.step_guard.accept(manual=False):
                 return False
             self._last_crane_rx_t = now
             self._on_crane_done()
@@ -751,6 +764,7 @@ class MergeTurntableLoop:
         slot = self.color_to_ring.get(color, job)
         xy = self.last_mm[:2] if self.last_mm is not None else None
         sent = self.stm32.observe(1, job, 1, slot, xy=xy, box=box, matches=len(mats),
+                                  roi=self.detect_roi,
                                   depth_mm=self.last_mm[2] if self.last_mm is not None else None)
         if sent and xy is not None:
             self.send_count += 1
@@ -762,29 +776,54 @@ class MergeTurntableLoop:
         self._pub_tx('VISION_OBS(0x35)', f'job={job} slot={slot} color={color} xy={xy}{source}', sent)
 
         if job == 1:
-            center_xyz = self._turntable_center()
+            fit = self._turntable_center()
+            center_xyz = fit[0] if fit is not None else None
             center = self._center_filter.update(center_xyz[:2] if center_xyz is not None else None)
             self._center_visible = center is not None
             depth = center_xyz[2] if center is not None else None
             center_sent = self.stm32.observe(1, job, 6, 0, xy=center, depth_mm=depth)
+            if fit is not None:
+                sent_xy = (tuple(max(-32768, min(32767, round(value))) for value in center)
+                           if center is not None and center_sent else None)
+                self._center_preview = (*fit, sent_xy)
             self._pub_tx('VISION_OBS(0x35)', f'job={job} type=6 label=0 xy={center}', center_sent)
         return self.last_mm
 
     def _turntable_center(self):
+        """返回毫米圆心、毫米半径，以及三点拟合用到的像素与角度。"""
         by_color = {}
         for mat in self._materials:
             color = mat['color_id']
             if not self.seq_mode or color in self.order:
                 by_color.setdefault(color, []).append(mat)
         points = []
+        points_px = []
         for materials in by_color.values():
             if len(materials) == 1:
-                xyz = self._mat_xyz(materials[0])
+                material = materials[0]
+                xyz = self._mat_xyz(material)
                 if xyz is not None:
                     points.append(xyz)
+                    x1, y1, x2, y2 = material['box']
+                    u = round(material.get('cx', (x1 + x2) / 2))
+                    v = round(material.get('cy', (y1 + y2) / 2))
+                    points_px.append((u, v))
         if len(points) == 3:
             self._arc_samples.clear()
-            return self._alignment_center(points)
+            # 等高物料共用一个深度，避免不同框宽把三个检测中心分别缩放。
+            depth = float(np.median([point[2] for point in points]))
+            camera = self.converter
+            plane = []
+            for pixel in points_px:
+                u, v = camera.undistort_point(*pixel)
+                x, y = camera.pixel_offset_to_mm(u - camera.cx, v - camera.cy, depth)
+                plane.append((x, y, depth))
+            center = self._alignment_center(plane)
+            if center is None:
+                return None
+            radius = math.dist(center[:2], plane[0][:2])
+            angles = [math.atan2(y - center[1], x - center[0]) for x, y, _ in plane]
+            return center, radius, (points_px, angles)
         if self._mcu_state is not None and self._mcu_state.case != 1:
             return None
         if not points or len(points) > 2:
@@ -807,16 +846,19 @@ class MergeTurntableLoop:
         offsets = xy - mean
         if np.max(np.linalg.norm(offsets, axis=1)) < FEED_RADIUS_MM / 2:
             return None
+        rhs = np.sum(offsets ** 2, axis=1)
         delta, _, rank, singular = np.linalg.lstsq(
-            2 * offsets, np.sum(offsets ** 2, axis=1), rcond=None)
+            2 * offsets, rhs - rhs.mean(), rcond=None)
         if rank < 2 or singular[1] < 0.1 * singular[0]:
             return None
         center = mean + delta
         radii = np.linalg.norm(xy - center, axis=1)
-        if (abs(np.mean(radii) - FEED_RADIUS_MM) > 0.1 * FEED_RADIUS_MM
+        radius = float(np.mean(radii))
+        if (abs(radius - FEED_RADIUS_MM) > 0.1 * FEED_RADIUS_MM
                 or np.std(radii) > self.max_size_mm):
             return None
-        return float(center[0]), float(center[1]), float(np.median(samples[:, 2]))
+        xyz = float(center[0]), float(center[1]), float(np.median(samples[:, 2]))
+        return xyz, radius, None
 
     def _start_color_grab(self):
         self._awaiting_grab_feedback = False
@@ -857,6 +899,7 @@ class MergeTurntableLoop:
 
             self._reset_smooth()
             self._center_filter.reset()
+            self._center_preview = None
             self._arc_samples.clear()
             self._raw_xyz = None
 
@@ -939,6 +982,56 @@ class MergeTurntableLoop:
             cv2.putText(display, line, (10, y),
                         cv2.FONT_HERSHEY_SIMPLEX, 0.42, SMOOTH_BGR, 1)
 
+    def draw_center_fit(self, display, *, label_y=24, show_sent=True):
+        """投影发送算法使用的拟合圆，并标出滤波后的发送值。"""
+        fit = self._center_preview
+        if fit is None:
+            return
+        center_mm, radius_mm, anchors, sent_xy = fit
+        fit_color = (0, 165, 255)
+        sent_color = (255, 230, 60)
+        x, y, z = center_mm
+        curve_xy = (x, y) + radius_mm * CIRCLE_PREVIEW_POINTS
+        curve_xyz = np.column_stack((np.vstack((curve_xy, (x, y))),
+                                     np.full(len(curve_xy) + 1, z)))
+        projected, _ = cv2.projectPoints(curve_xyz, np.zeros(3), np.zeros(3),
+                                          self.converter.K, self.converter.dist_coeffs)
+        pixels = projected.reshape(-1, 2)
+        curve, center_px = pixels[:-1], pixels[-1]
+        name = 'ARC FIT'
+        if anchors is not None:
+            points_px, angles = anchors
+            # 在盘面角度排序，并保留三个原始像素作为顶点。
+            order = np.argsort(np.concatenate((CIRCLE_PREVIEW_ANGLES, np.mod(angles, 2 * np.pi))))
+            curve = np.vstack((curve, points_px))[order]
+            name = 'CIRCLE FIT'
+        self._draw_fit_curve(display, curve, center_px, fit_color)
+        lines = [(f'{name} ({x:.1f}, {y:.1f}) mm  R={radius_mm:.1f} mm', fit_color)]
+
+        if show_sent and sent_xy is not None:
+            sent_px = self._mm_to_pixel(*sent_xy, center_mm[2])
+            if sent_px is not None and (0 <= sent_px[0] < display.shape[1]
+                                        and 0 <= sent_px[1] < display.shape[0]):
+                cv2.drawMarker(display, sent_px, sent_color, cv2.MARKER_CROSS, 14, 2, cv2.LINE_AA)
+            lines.append((f'0x35 CENTER ({sent_xy[0]}, {sent_xy[1]}) mm', sent_color))
+        for row, (text, color) in enumerate(lines):
+            origin = (10, label_y + row * 20)
+            cv2.putText(display, text, origin, cv2.FONT_HERSHEY_SIMPLEX,
+                        0.48, (0, 0, 0), 3, cv2.LINE_AA)
+            cv2.putText(display, text, origin, cv2.FONT_HERSHEY_SIMPLEX,
+                        0.48, color, 1, cv2.LINE_AA)
+
+    @staticmethod
+    def _draw_fit_curve(display, curve, center_px, color):
+        if not np.isfinite(curve).all():
+            return
+        pixels = np.rint(curve.clip(-(1 << 20), 1 << 20)).astype(np.int32)
+        cv2.polylines(display, [pixels], True, color, 2, cv2.LINE_AA)
+        if center_px is not None and (0 <= center_px[0] < display.shape[1]
+                                      and 0 <= center_px[1] < display.shape[0]):
+            cv2.drawMarker(display, tuple(round(value) for value in center_px), color,
+                           cv2.MARKER_DIAMOND, 20, 2, cv2.LINE_AA)
+
     def draw(self, frame):
         display = frame.copy()
 
@@ -957,6 +1050,7 @@ class MergeTurntableLoop:
                     cv2.FONT_HERSHEY_SIMPLEX, 0.7, (0, 0, 0), 4)
         cv2.putText(display, text, (10, 68),
                     cv2.FONT_HERSHEY_SIMPLEX, 0.7, state_color, 2)
+        self.draw_center_fit(display)
         return display
 
     # ---------------- 主循环 ----------------
@@ -973,20 +1067,22 @@ class MergeTurntableLoop:
             self.done_count = 0
             self._mcu_state = None
             self._state_since_ns = time.monotonic_ns()
+            self.step_guard = StepGuard()
             self._last_crane_rx_t = float('-inf')
             self._cur_target_color = (self.order[0] if self.seq_mode
                                       else self.target_color)
             self._reset_smooth()
             self._center_filter.reset()
+            self._center_preview = None
             self._arc_samples.clear()
             self._stream_reason = 'waiting target visible...'
             print(f'↺ 已重置，计数归零 [0/{self.total_count}]')
 
-    def _force_advance(self):
-        """调试时跳过整体微调或模拟本件抓取完成。"""
+    def simulate_done(self):
         with self._state_lock:
-            if self.phase == PHASE_CRANE:
-                self._pub_rx('crane_done (0x43) [f键强制推进]')
+            if (not self._closed and self.phase == PHASE_CRANE
+                    and self.step_guard.accept(manual=True)):
+                print(f'手动推进原料第 {self.done_count + 1} 件')
                 self._on_crane_done()
 
     def run(self, keyboard=None):
@@ -1008,7 +1104,7 @@ class MergeTurntableLoop:
         if self.manual_step:
             print('手动预演：实时相机，串口关闭。按 c/空格推进一件，r 重置，q 退出')
         else:
-            print('流程: 0x35 报告当前物料坐标和车上槽号 → crane_done 换色，抓满 '
+            print('流程: 0x35 报告当前物料坐标和车上槽号 → 收到 0x43 或按 c/空格换色，抓满 '
                   f'{self.total_count} 个后 DONE, 按 q 退出')
         print('-' * 60)
 
@@ -1047,14 +1143,8 @@ class MergeTurntableLoop:
                 save_raw_snapshot(frame, 'tt_snapshot')
             elif key == ord('r'):
                 self.reset_round()
-            elif key == ord('f') and not self.stm32.is_connected:
-                self._force_advance()
-            elif ((key == ord('c') or (self.manual_step and key == ord(' ')))
-                  and not self.stm32.is_connected):
-                if self.phase == PHASE_CRANE:
-                    print('🔧 模拟收到 crane_done (串口未连接)')
-                    self._pub_rx('crane_done (0x43) [按键模拟, 串口未连接]')
-                    self._on_crane_done()
+            elif key in STEP_KEYS or key == ord('f'):
+                self.simulate_done()
             elif ord('1') <= key <= ord('6') and not self.seq_mode:
                 with self._state_lock:
                     color = key - ord('0')
@@ -1126,7 +1216,7 @@ def main():
     try:
         if want_web:
             viewer = WebViewer('Merge Turntable Loop', port=args.web_port,
-                               show_space=args.manual_step, max_width=PREVIEW_WIDTH, save_raw=True)
+                               max_width=PREVIEW_WIDTH, save_raw=True)
             print(f'🌐 无桌面/浏览器模式: http://<本机IP>:{viewer.port}/ '
                   f'(按钮代替 q/s/r/c/g/f/1-6)')
         tuner = MergeTurntableLoop(args, ros_pub=ros_pub)

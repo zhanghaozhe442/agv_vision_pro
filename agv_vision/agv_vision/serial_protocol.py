@@ -197,7 +197,13 @@ class VisionObservationMixin:
             x, y, yaw = 0, 0, 0
         else:
             x, y = (max(-32768, min(32767, round(value))) for value in xy)
-            yaw = round(yaw_deg * 100)
+            if not math.isfinite(yaw_deg):
+                yaw = 0
+            else:
+                wrapped_yaw = ((yaw_deg + 180.0) % 360.0) - 180.0
+                if wrapped_yaw == -180.0 and yaw_deg > 0:
+                    wrapped_yaw = 180.0
+                yaw = max(-18000, min(18000, round(wrapped_yaw * 100)))
         payload = (self.frame_seq, job, target_type, flags, label, x, y, yaw, station)
         return self._send_vision_observation(payload, depth_mm, reference_px)
 
@@ -389,76 +395,60 @@ class STM32Protocol(VisionObservationMixin, RingShiftProtocolMixin):
                 if len(buffer) < frame_len:
                     return
                 frame = bytes(buffer[:frame_len])
-                del buffer[:frame_len]
                 func_code = frame[1]
-                if func_code == self.RESP_MCU_HEARTBEAT:
-                    try:
+                try:
+                    if func_code == self.RESP_MCU_HEARTBEAT:
                         heartbeat = decode_heartbeat(frame)
-                    except ValueError:
-                        self._notify_rx('unknown', frame)
+                        del buffer[:frame_len]
+                        self.last_mcu_heartbeat = heartbeat
+                        self.mcu_status_monitor.observe(heartbeat, link_session=self.ring_shift_session)
+                        self._notify_rx('mcu_heartbeat', frame)
+                        if self.on_mcu_heartbeat:
+                            self.on_mcu_heartbeat(heartbeat)
                         continue
-                    self.last_mcu_heartbeat = heartbeat
-                    self.mcu_status_monitor.observe(heartbeat, link_session=self.ring_shift_session)
-                    self._notify_rx('mcu_heartbeat', frame)
-                    if self.on_mcu_heartbeat:
-                        self.on_mcu_heartbeat(heartbeat)
-                    continue
-                if func_code == self.RESP_RING_SHIFT_STATUS:
-                    try:
+                    if func_code == self.RESP_RING_SHIFT_STATUS:
                         status = decode_ring_shift_status(frame)
-                    except ValueError:
-                        self._notify_rx('unknown', frame)
+                        del buffer[:frame_len]
+                        self.ring_shift_channel.push(status, stamp_ns=time.time_ns())
+                        self._notify_rx('ring_shift_status', frame)
+                        if self.on_ring_shift_status:
+                            self.on_ring_shift_status(status)
                         continue
-                    self.ring_shift_channel.push(status, stamp_ns=time.time_ns())
-                    self._notify_rx('ring_shift_status', frame)
-                    if self.on_ring_shift_status:
-                        self.on_ring_shift_status(status)
-                    continue
-                rx_time_ns = time.monotonic_ns()
-                if func_code == self.RESP_POSE:
-                    try:
+                    rx_time_ns = time.monotonic_ns()
+                    if func_code == self.RESP_POSE:
                         pose = decode_pose(frame, rx_time_ns=rx_time_ns)
-                    except ValueError:
-                        self._notify_rx('unknown', frame)
+                        del buffer[:frame_len]
+                        self.last_pose = pose
+                        self._notify_rx('pose', frame)
+                        if self.on_pose:
+                            self.on_pose(pose)
                         continue
-                    self.last_pose = pose
-                    self._notify_rx('pose', frame)
-                    if self.on_pose:
-                        self.on_pose(pose)
-                    continue
-                if func_code == self.RESP_MCU_STATE:
-                    try:
+                    if func_code == self.RESP_MCU_STATE:
                         state = decode_mcu_state(frame, rx_time_ns=rx_time_ns)
-                    except ValueError:
-                        self._notify_rx('unknown', frame)
+                        del buffer[:frame_len]
+                        self.last_mcu_state = state
+                        self._notify_rx('mcu_state', frame)
+                        if self.on_mcu_state:
+                            self.on_mcu_state(state)
                         continue
-                    self.last_mcu_state = state
-                    self._notify_rx('mcu_state', frame)
-                    if self.on_mcu_state:
-                        self.on_mcu_state(state)
-                    continue
-                if func_code == self.RESP_NAV_ACK:
-                    try:
+                    if func_code == self.RESP_NAV_ACK:
                         ack = decode_nav_ack(frame, rx_time_ns=rx_time_ns)
-                    except ValueError:
-                        self._notify_rx('unknown', frame)
+                        del buffer[:frame_len]
+                        self.last_nav_ack = ack
+                        self._notify_rx('nav_ack', frame)
+                        if self.on_nav_ack:
+                            self.on_nav_ack(ack)
                         continue
-                    self.last_nav_ack = ack
-                    self._notify_rx('nav_ack', frame)
-                    if self.on_nav_ack:
-                        self.on_nav_ack(ack)
-                    continue
-                if func_code == self.RESP_NODE_COORD:
-                    try:
+                    if func_code == self.RESP_NODE_COORD:
                         coord = decode_node_coord(frame, rx_time_ns=rx_time_ns)
-                    except ValueError:
-                        self._notify_rx('unknown', frame)
+                        del buffer[:frame_len]
+                        self.node_coords[coord.node] = coord
+                        self._notify_rx('node_coord', frame)
+                        if self.on_node_coord:
+                            self.on_node_coord(coord)
                         continue
-                    self.node_coords[coord.node] = coord
-                    self._notify_rx('node_coord', frame)
-                    if self.on_node_coord:
-                        self.on_node_coord(coord)
-                    continue
+                except ValueError:
+                    pass
             prefix = bytes(buffer[:4])
             matched = False
             for response, flag, name, callback in responses:
@@ -480,17 +470,32 @@ class STM32Protocol(VisionObservationMixin, RingShiftProtocolMixin):
     def _rx_loop(self):
         """固定长度解析0x24/0x25(10B)与0x28/0x29/0x2A/0x2B(14B)；payload中的0xFF不是帧边界。"""
         buffer = bytearray()
+        idle_since = None
         while self._rx_running and self.is_connected:
             try:
                 data = self._serial.read(1)
                 if not data:
+                    if not buffer:
+                        idle_since = None
+                        continue
                     partial_response = any(frame.startswith(bytes(buffer)) for frame in (
                         self.RESP_MOVE_DONE, self.RESP_ROTATE_DONE, self.RESP_CRANE_DONE, self.RESP_SCREEN_START))
-                    if buffer and not (partial_response or (buffer[0] == 0x39 and
-                                       (len(buffer) == 1 or buffer[1] in self.RX_FRAME_LENGTHS))):
+                    if not (partial_response or (buffer[0] == 0x39 and
+                            (len(buffer) == 1 or buffer[1] in self.RX_FRAME_LENGTHS))):
                         self._notify_rx('unknown', buffer)
                         buffer.clear()
+                        idle_since = None
+                    else:
+                        now = time.monotonic()
+                        if idle_since is None:
+                            idle_since = now
+                        elif now - idle_since >= 0.3:
+                            self._notify_rx('unknown', bytes(buffer[:1]))
+                            del buffer[:1]
+                            idle_since = now if buffer else None
+                            self._parse_rx_buffer(buffer)
                     continue
+                idle_since = None
                 buffer.extend(data)
                 self._parse_rx_buffer(buffer)
             except serial.SerialException:

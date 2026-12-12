@@ -25,6 +25,7 @@ if _LAUNCH_ROOT not in sys.path:
     sys.path.insert(0, _LAUNCH_ROOT)
 
 from agv_vision.camera_modes import MAIN_CAMERA_SIZES
+from agv_vision.paths import obstacle_model_path, yolo_model_path
 from agv_vision.runtime_config import load_runtime_config
 from agv_vision.imu_launch import imu_arguments, imu_bridge_parameters, imu_nodes
 
@@ -131,14 +132,17 @@ def _launch_setup(context):
         LaunchConfiguration('enable_qr_scan').perform(context))
     task_code = LaunchConfiguration('task_code').perform(context).strip()
     task_code_args = ['-p', f'task_code:={task_code}'] if task_code else []
-    model_path = LaunchConfiguration('tested_model_path', default=os.environ.get('AGV_YOLO_MODEL', '')).perform(context)
-    model_args = ['-p', f'tested_model_path:={json.dumps(model_path)}'] if model_path else []
+    model_path = (LaunchConfiguration('tested_model_path', default='').perform(context).strip()
+                  or yolo_model_path(source_dir))
+    model_args = ['-p', f'tested_model_path:={json.dumps(model_path)}']
     obstacle_config_arg = LaunchConfiguration('obstacle_config').perform(context).strip()
     obstacle_config = str(Path(obstacle_config_arg).expanduser().resolve()
                           if obstacle_config_arg else source_dir / 'config' / 'obstacle_mapping.yaml')
     obstacle_model = LaunchConfiguration('obstacle_model_path').perform(context).strip()
     if obstacle_model:
         obstacle_model = str(Path(obstacle_model).expanduser().resolve())
+    elif enable_obstacles and not obstacle_config_arg:
+        obstacle_model = obstacle_model_path(source_dir)
     obstacle_area = int(LaunchConfiguration('obstacle_start_area').perform(context))
     obstacle_params = {'start_area': obstacle_area}
     if obstacle_model:
@@ -174,12 +178,9 @@ def _launch_setup(context):
     source_mode = manual_script.is_file()
     models = []
     if cfg['material_vision']['detector_mode'].strip().lower() != 'hsv':
-        models.append(model_path or source_dir / 'models' / 'best.onnx')
-    if enable_obstacles:
-        if obstacle_model:
-            models.append(obstacle_model)
-        elif not obstacle_config_arg:
-            models.append(source_dir / 'models' / 'black_cylinder_yolo26n.onnx')
+        models.append(model_path)
+    if enable_obstacles and obstacle_model:
+        models.append(obstacle_model)
     python_executable = _resolve_python(LaunchConfiguration('python_executable').perform(context))
     runtime = _check_python_runtime(python_executable, models, cwd=source_dir if source_mode else None)
     python_bin = Path(python_executable).parent
@@ -316,7 +317,7 @@ def _launch_setup(context):
                 name='task_manager_node_manual',
                 parameters=[{
                     **({'task_code': task_code} if task_code else {}),
-                    **({'tested_model_path': model_path} if model_path else {}),
+                    'tested_model_path': model_path,
                     **ring_params,
                     **heartbeat_params,
                     'main_camera_res': main_camera_res,
@@ -367,7 +368,7 @@ def generate_launch_description():
         DeclareLaunchArgument(
             'python_executable', default_value='',
             description='节点 Python；留空自动查找 project 或 py38，并检查模型兼容性'),
-        DeclareLaunchArgument('tested_model_path', default_value=os.environ.get('AGV_YOLO_MODEL', ''),
+        DeclareLaunchArgument('tested_model_path', default_value='',
                              description='YOLO .onnx或NX .engine模型；留空使用节点默认值'),
         DeclareLaunchArgument(
             'serial_port', default_value='/dev/ttyUSB0',
@@ -398,7 +399,7 @@ def generate_launch_description():
         DeclareLaunchArgument('obstacle_config', default_value='',
                              description='障碍相机标定、场地坐标与检测参数；默认 config/obstacle_mapping.yaml'),
         DeclareLaunchArgument('obstacle_model_path', default_value='',
-                             description='单类圆柱模型 .onnx 或 .engine；默认包内 ONNX'),
+                             description='单类圆柱模型；NX 优先使用同名 .engine，否则使用包内 ONNX'),
         DeclareLaunchArgument('obstacle_start_area', default_value='1',
                              description='障碍地图定位参考的启停区编号，1 或 2'),
         DeclareLaunchArgument(
@@ -413,7 +414,7 @@ def generate_launch_description():
         DeclareLaunchArgument(
             'source_dir', default_value=default_source,
             description='agv_vision 源码根目录'),
-        DeclareLaunchArgument('ring_digit_backend', default_value=_arg_str(rv['ring_digit_backend']), description='环号识别cnn或ocr'),
+        DeclareLaunchArgument('ring_digit_backend', default_value=_arg_str(rv['ring_digit_backend']), description='环号识别后端(cnn)'),
         DeclareLaunchArgument('ring_digit_model_dir', default_value=_arg_str(rv['ring_digit_model_dir']), description='环号模型目录；空为所选后端默认模型'),
         DeclareLaunchArgument('ring_confirm_readings', default_value=_arg_str(rv['ring_confirm_readings']), description='首次编号确认所需独立识别次数'),
         DeclareLaunchArgument('ring_change_readings', default_value=_arg_str(rv['ring_change_readings']), description='已确认环号改号所需证据数'),

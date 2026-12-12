@@ -35,7 +35,7 @@ ring_shift:
   shift_missing_sec: 1.0                  # 目标环连续缺失时长达到该秒数才允许发 0x23 (缓冲)
 
 ring_vision:
-  ring_digit_backend: "cnn"               # 环号识别后端: cnn / ocr
+  ring_digit_backend: "cnn"               # 环号识别后端: cnn
   ring_digit_model_dir: ""                # 留空使用所选后端默认模型
   ring_confirm_readings: 3                # 首次确认环号所需独立识别次数
   ring_change_readings: 5                 # 已确认环号改号所需证据数
@@ -50,7 +50,7 @@ startup_gate:
 
 task:
   task_code: "412+321+214+312"            # 默认/备用任务码
-  tested_stack_roi: [0, 0, 1920, 648]    # 码垛检测 ROI [x, y, w, h]，像素基准见 camera.roi_reference_res
+  tested_stack_roi: [0, 0, 1920, 1080]   # 码垛检测 ROI [x, y, w, h]，像素基准见 camera.roi_reference_res
   tested_action_timeout_sec: 0.0          # 作业超时 (秒，0=不超时)
   nav_timeout_sec: 0.0                    # 手动导航超时 (秒，0=不超时)
   qr_scan_timeout_sec: 6.0                # 扫码超时 (秒)
@@ -63,7 +63,7 @@ ring_place_grab:
 
 turntable_vision:
   MAXSIZE: 3.0                            # 三块同框时，连续稳定帧的圆心间最大 XY 距离 (mm)
-  roi: [0, 0, 1920, 648]                 # 转盘 YOLO ROI [x, y, w, h]，像素基准见 camera.roi_reference_res
+  roi: [0, 0, 1920, 1080]                # 转盘 YOLO ROI [x, y, w, h]，像素基准见 camera.roi_reference_res
 
 detection_filter:
   confirm_frames: 2                      # 目标初现或位置突变后，连续有效帧数

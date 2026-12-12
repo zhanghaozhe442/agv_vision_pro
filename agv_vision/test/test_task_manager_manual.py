@@ -295,7 +295,9 @@ class TaskManagerManualTest(unittest.TestCase):
         n = self.node
         n._start_stage('turntable')
         self.assertEqual(n.flow.phase, n.modules[0].PHASE_CRANE)
-        materials = [dict(color_id=color, cy=y, box=(x, y, x + 10, y + 10))
+        n.flow.converter = n.modules[0].CoordConverter(
+            fx=200, fy=200, cx=1, cy=60, dist_coeffs=[0.] * 5)
+        materials = [dict(color_id=color, cx=x, cy=y, box=(x, y, x + 10, y + 10))
                      for color, x, y in ((4, 120, 30), (5, 180, 30), (2, 150, 60))]
         n.flow.detector.detect_all = Mock(return_value=[materials[1]])
         n.flow.detector.box_width_to_mm = Mock(side_effect=lambda box, _: (box[0], box[1] - 60, 200))
@@ -314,9 +316,9 @@ class TaskManagerManualTest(unittest.TestCase):
         n._frame_number = 255
         with patch.object(n.flow.converter, 'project_target', return_value=None) as project:
             n._step_stage()
-        self.assertEqual([c.args[:2] for c in project.call_args_list], [(120, -30), (150, -30)])
+        self.assertEqual([c.args[:2] for c in project.call_args_list], [(120, -30), (149, -30)])
         self.assertEqual([call.args[0].data for call in n.pub_serial_cmd.publish.call_args_list],
-                         ['VISION_OBS 255 1 1 1 1 120 -30 0 1', 'VISION_OBS 255 1 6 1 0 150 -30 0 1'])
+                         ['VISION_OBS 255 1 1 1 1 120 -30 0 1', 'VISION_OBS 255 1 6 1 0 149 -30 0 1'])
         n.crane_done_callback(SimpleNamespace(data=True))
         n.flow.detector.detect_all.return_value = [materials[1]]
         n._frame_number = 256
@@ -382,7 +384,57 @@ class TaskManagerManualTest(unittest.TestCase):
             self.assertTrue(n._check_nav_arrived())
             self.assertFalse(n._manual_arrive_requested)
 
-    def test_ignore_key_during_stage(self):
+    def test_connected_manual_steps_cover_all_stages_without_camera_frames(self):
+        n = self.node
+        for stage, keys, expected in (
+                ('turntable', 'c C', manager.STATE_GOTO_PROC1),
+                ('process', 'ccc cc', manager.STATE_GOTO_REPO1),
+                ('repository', 'ccc', manager.STATE_GOTO_MATERIAL),
+                ('stack', 'cccc', manager.STATE_GOTO_START)):
+            with self.subTest(stage=stage):
+                n._start_stage(stage)
+                flow = n.flow
+                self.assertTrue(n.protocol.is_connected)
+                n._manual_arrive_topic_callback(SimpleNamespace(data=True))
+                n._step_stage()
+                self.assertFalse(n._manual_arrive_requested)
+                for i, key in enumerate(keys):
+                    if i == 1:
+                        n._task_cmd_callback(SimpleNamespace(data='step'))
+                    else:
+                        n._on_key_pressed(key)
+                    n._step_stage()
+                    if i < len(keys) - 1:
+                        self.assertIs(n.flow, flow)
+                    if stage == 'process' and i == 2:
+                        self.assertEqual((flow.phase, flow.grab_count), ('grab', 0))
+                    if stage == 'stack' and i == 0:
+                        self.assertEqual((flow.phase, flow.place_count), ('SEND', 0))
+                self.assertIsNone(n.flow)
+                self.assertEqual(n.state, expected)
+                self.assertFalse(n._manual_arrive_requested)
+                self.assertFalse(n.protocol.is_crane_done)
+                self.assertTrue(n.protocol.is_connected)
+
+    def test_manual_and_serial_completion_are_not_counted_twice(self):
+        n = self.node
+        n._start_stage('process')
+        self.addCleanup(n.flow.close)
+        self.mcu_state(2, 2)
+        with patch('agv_vision.tasks.manual_step.time.monotonic_ns', return_value=10**9) as clock:
+            n._on_key_pressed('c')
+            n._step_stage()
+            n.crane_done_callback(SimpleNamespace(data=True))
+            self.assertEqual(n.flow.place_count, 1)
+            clock.return_value += 500_000_000
+            with patch('agv_vision.tasks.ring_centering.time.monotonic', return_value=1e10):
+                n.crane_done_callback(SimpleNamespace(data=True))
+            self.assertEqual(n.flow.place_count, 2)
+            n._on_key_pressed('c')
+            n._step_stage()
+            self.assertEqual(n.flow.place_count, 2)
+
+    def test_ignore_arrival_during_stage(self):
         n = self.node
         with contextlib.redirect_stdout(io.StringIO()):
             n.state = 'b1_process'

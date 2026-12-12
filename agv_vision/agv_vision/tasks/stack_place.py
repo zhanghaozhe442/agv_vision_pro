@@ -28,6 +28,7 @@ from agv_vision.coord_converter import CoordConverter, INTRINSICS, calibration_p
 from agv_vision.detection_filter import DetectionFilter, RingYawFilter
 from agv_vision.runtime_config import get_section
 from agv_vision.serial_protocol import STM32Protocol, VisionObservationMixin
+from agv_vision.tasks.manual_step import STEP_KEYS, StepGuard
 from agv_vision.tasks.ring_centering import CENTER_RING, RingCentering, serialized
 PROJECT_DIR = package_share()
 COLORS = {1: 'red', 2: 'yellow', 3: 'blue', 4: 'green',
@@ -54,7 +55,7 @@ def parse_args(argv=None, *, integrated=False):
                    help='兼容旧参数；现在始终按颜色匹配第二轮车上槽位')
     p.add_argument('--res', type=int, choices=MAIN_CAMERA_SIZES, default=DEFAULT_MAIN_CAMERA_RES)
     p.add_argument('--model', default=yolo_model_path(),
-                   help='YOLO onnx 模型路径 (默认项目根目录 best.onnx)')
+                   help='码垛 YOLO 模型，NX 默认近距 v2 TensorRT 引擎 (默认 %(default)s)')
     p.add_argument('--conf', type=float, default=0.35)
     p.add_argument('--iou', type=float, default=0.45)
     p.add_argument('--min-area', type=float, default=None)
@@ -215,6 +216,7 @@ class StackPlaceFlow:
         self.yaw_filter = RingYawFilter()
         self.target_filter = DetectionFilter()
         self.centering = RingCentering(5)
+        self.step_guard = StepGuard()
         width, height = MAIN_CAMERA_SIZES[args.res]
         self.reference_px = (width // 2, height // 2)
         self.yaw_angle = 0.0
@@ -247,6 +249,9 @@ class StackPlaceFlow:
     @serialized
     def _consume_done(self):
         if self.phase == 'WAIT_DONE' and self.protocol.is_crane_done:
+            if not self.step_guard.accept(manual=False):
+                self.protocol.is_crane_done = False
+                return False
             self._complete_placement('RX 0x43')
             return True
         return False
@@ -445,12 +450,16 @@ class StackPlaceFlow:
         self.emit(f'[{prefix}TX 0x35] placement={self.placement} color={COLORS[self.color]} '
                   f'slot={self.slot} ring={self.target_ring}')
 
+    @serialized
     def simulate_done(self):
-        if self.args.dry_run and self.phase == 'ALIGN':
+        if self.phase == 'ALIGN':
+            self.centering.active = False
             self._start_teaching()
-        elif self.args.dry_run and self.phase in ('SEND', 'WAIT_DONE'):
+            self.emit('[MANUAL] 跳过对中，开始码垛第 1 件')
+        elif self.phase in ('SEND', 'WAIT_DONE') and self.step_guard.accept(manual=True):
             self._log_serial(f'MANUAL step ring={self.target_ring}')
-            self._log_serial('RX crane_done(0x43) simulated')
+            if self.args.dry_run:
+                self._log_serial('RX crane_done(0x43) simulated')
             self._complete_placement('MANUAL')
 
 
@@ -569,6 +578,7 @@ def run(args):
                 model_path=args.model, conf=args.conf, iou=args.iou,
                 center_x=width // 2, center_y=height // 2,
                 roi=args.roi, min_area=args.min_area)
+            print(f'码垛模型 {args.model} ({getattr(detector, "backend", "hsv")})', flush=True)
             scale = calibration_pixel_scale(width)
             hough_scale = max(0.25, min(1.0, float(getattr(args, 'hough_scale', 0.5))))
             ring_detector = RingDetector({
@@ -609,9 +619,9 @@ def run(args):
               (camera, width, height, gui, 'preview' if args.preview_only else
                'dry-run' if args.dry_run else 'serial'))
         if not args.manual_step:
-            print('q: quit; c/space: simulate S1 or completion in dry-run')
+            print('q 退出，c/空格在对中时进入 S1，之后每次推进一件')
         started = last_status = time.monotonic()
-        with TerminalKeyboard(args.dry_run and not gui) as keyboard:
+        with TerminalKeyboard(not gui) as keyboard:
             while not flow or flow.phase not in ('DONE', 'ERROR'):
                 if args.duration and time.monotonic() - started >= args.duration:
                     print('[STOP] requested duration reached')
@@ -663,7 +673,7 @@ def run(args):
                     break
                 if key in (ord('s'), ord('S')):
                     save_raw_snapshot(frame, 'stack_place_snapshot')
-                if flow and key in (ord('c'), ord(' ')):
+                if flow and key in STEP_KEYS:
                     flow.simulate_done()
         return 2 if flow and flow.phase == 'ERROR' else 0
     finally:

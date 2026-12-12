@@ -9,7 +9,6 @@
     python -m agv_vision.tasks.ring_place --camera 0 --res 640 --port /dev/ttyUSB0
     python -m agv_vision.tasks.ring_place --timeout 60
     python -m agv_vision.tasks.ring_place --ros   # 串口收发记录发到ROS话题
-    python -m agv_vision.tasks.ring_place --ring-digit-backend ocr   # 环号改回通用OCR
     python -m agv_vision.tasks.ring_place --ring-digit-model-dir /path/to/model  # 指定CNN模型
     python -m agv_vision.tasks.ring_place --web   # 无桌面/SSH: 浏览器看画面并点按钮
 
@@ -20,7 +19,7 @@
 按键:
     q        退出
     s        保存原图
-    c/空格   串口未连接时: 模拟收到 crane_done (切下一环)
+    c/空格   手动切下一环，串口保持连接
     r        重新对齐 2 号环
 """
 
@@ -44,6 +43,7 @@ from agv_vision.ring_identity_cache import RingIdentityVision
 from agv_vision.camera_modes import DEFAULT_MAIN_CAMERA_RES, MAIN_CAMERA_SIZES
 from agv_vision.coord_converter import CoordConverter, INTRINSICS, calibration_pixel_scale
 from agv_vision.detection_filter import DetectionFilter, RingYawFilter
+from agv_vision.tasks.manual_step import STEP_KEYS, StepGuard
 from agv_vision.tasks.ring_centering import CENTER_RING, RingCentering, serialized
 from agv_vision.tasks.ring_protocol import RingSTM32Protocol as STM32Protocol
 
@@ -102,8 +102,8 @@ def parse_args(argv):
                    help='环间最小距离px (默认: 320=16, 640=30)')
     p.add_argument('--hough-scale', type=float, default=0.5,
                    help='Hough 圆检测降采样比例 (0.25~1.0, 默认 0.5 提速)')
-    p.add_argument('--ring-digit-backend', choices=('cnn', 'ocr'), default='cnn',
-                   help='环号识别后端: cnn=轻量模型(默认v5), ocr=通用OCR')
+    p.add_argument('--ring-digit-backend', choices=('cnn',), default='cnn',
+                   help='环号识别后端: cnn=轻量模型(默认v5)')
     p.add_argument('--ring-digit-model-dir', default='',
                    help='环号模型目录；空为所选后端默认模型')
     p.add_argument('--ring-confirm-readings', type=int, default=3,
@@ -253,6 +253,7 @@ class RingPlaceTest:
         self.yaw_filter = RingYawFilter()
         self.target_filter = DetectionFilter()
         self.centering = RingCentering(4)
+        self.step_guard = StepGuard()
         self.ring_seq = list(getattr(args, 'ring_order', None) or RING_SEQUENCE)
         colors, positions = getattr(args, 'colors', None), getattr(args, 'positions', None)
         slots = getattr(args, 'slot_colors', None)
@@ -391,8 +392,17 @@ class RingPlaceTest:
         if self.phase != PHASE_ALIGN or not self.centering.accept_placement(self.place_count):
             self._ros_log('忽略参考对中期间或重复的 0x43')
             return False
+        if not self.step_guard.accept(manual=False):
+            return False
         self._on_place_done()
         return True
+
+    @serialized
+    def simulate_done(self):
+        if self.phase == PHASE_ALIGN and self.step_guard.accept(manual=True):
+            self._ros_log(f'MANUAL place ring={self.target_ring}')
+            print(f'手动推进暂存环{self.target_ring}')
+            self._on_place_done()
 
     def step_align(self, result, slot_mm):
         if self._consume_place_done():
@@ -446,6 +456,7 @@ class RingPlaceTest:
         self.target_filter.reset()
         self.identity.reset()
         self.centering.reset()
+        self.step_guard = StepGuard()
         self._last_result, self._last_slots = {}, {}
         self._send_t0 = None
         self._reason = 'restart: centering ring2'
@@ -557,7 +568,7 @@ class RingPlaceTest:
             print('手动预演：实时相机，串口关闭。按 c/空格推进一件，r 重置，q 退出')
         else:
             print('逐帧发送 0x35 环位观测，MCU 完成 P0 后等待 0x43')
-            print('等 crane_done 切下一环, 按 q 退出, 按 r 重新开始')
+            print('收到 0x43 或按 c/空格切下一环，q 退出，r 重新开始')
         print('-' * 60)
 
         self._reason = f'ring{self.target_ring} align'
@@ -590,11 +601,8 @@ class RingPlaceTest:
                     save_raw_snapshot(frame, 'ring_place_snapshot')
                 elif key == ord('r'):
                     self.restart()
-                elif key in (ord('c'), ord(' ')):
-                    if self.phase == PHASE_ALIGN and not self.stm32.is_connected:
-                        print('🔧 模拟收到 crane_done')
-                        self.stm32.is_crane_done = True
-                        self._on_place_done()
+                elif key in STEP_KEYS:
+                    self.simulate_done()
         finally:
             self.cap.release()
             if self.show_window:

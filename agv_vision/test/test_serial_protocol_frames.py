@@ -163,6 +163,36 @@ class SerialProtocolFrameTest(unittest.TestCase):
                                                           yaw_cdeg=bad_yaw, station=1))
         protocol._serial.write.assert_not_called()
 
+    def test_observe_wraps_out_of_range_yaw_deg_into_int16_cdeg_range(self):
+        protocol = self.protocol()
+        protocol._serial.write.side_effect = len
+        protocol.begin_vision_frame((640, 480), sequence=1)
+        for yaw_deg, expected_cdeg in ((180.0, 18000), (-180.0, -18000),
+                                       (180.5, -17950), (270.0, -9000),
+                                       (float('nan'), 0)):
+            with self.subTest(yaw_deg=yaw_deg):
+                protocol._serial.write.reset_mock()
+                self.assertTrue(protocol.observe(2, 1, 2, 2, xy=(10.0, -20.0), yaw_deg=yaw_deg))
+                frame = self.frame(protocol, 16, 0x35)
+                _, _, _, _, _, _, yaw_cdeg, _, _ = struct.unpack('<BBBBhhhBB', frame[2:-2])
+                self.assertEqual(yaw_cdeg, expected_cdeg)
+
+    def test_rx_buffer_resyncs_valid_frame_after_spurious_header(self):
+        protocol = self.protocol()
+        valid = bytearray.fromhex('39 29 04 02 02 01 00 00 03 00 05 00 00 FF')
+        for value in valid[1:-2]:
+            valid[-2] ^= value
+        events = []
+        protocol.on_rx_data = lambda name, raw: events.append((name, bytes(raw)))
+        protocol._parse_rx_buffer(bytearray(b'\x39\x29' + bytes(valid)))
+        self.assertIsNotNone(protocol.last_mcu_state)
+        self.assertEqual((protocol.last_mcu_state.station, protocol.last_mcu_state.case), (2, 2))
+        self.assertEqual(events, [
+            ('unknown', b'\x39'),
+            ('unknown', b'\x29'),
+            ('mcu_state', bytes(valid)),
+        ])
+
     def test_vision_obs_rejects_out_of_range_target_labels(self):
         protocol = self.protocol()
         for target_type, invalid_labels in ((1, (0, 4, 5, 6)), (2, (0, 4)),

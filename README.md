@@ -56,6 +56,17 @@ src/
 6. **独立 IMU 与全场定位**：`rcs_imu` 包含 IMU 读取和解算，支持 `imu_serial.launch.py` 和视觉入口 `enable_imu:=true`。`rcs_location` 从独立串口接收 `0x99` 全场定位帧。
 7. **增加 HSV 备用模式与实时调参**：默认仍使用 YOLO；若赛场临时更换物体，可在 [agv_runtime.yaml](agv_vision/config/agv_runtime.yaml) 将 `material_vision.detector_mode` 改为 `"hsv"`，并用 [hsv_tuner.py](agv_vision/agv_vision/hsv_tuner.py) 实时调参保存。
 
+## 原料站 `0x35` 坐标与 STM32 对接
+
+视觉以相机内参主点为原点，把去畸变后的图像偏移换算成毫米。原料物块（`type=1`）和转盘圆心（`type=6`）使用同一坐标系。ROS 转发和串口打包按 X、Y 顺序写入载荷的第 4–5、6–7 字节（从 0 计）。[视觉坐标换算](agv_vision/agv_vision/coord_converter.py#L234) · [串口字段定义](指令集.md#L31)
+
+| 环节 | 载荷 X | 载荷 Y |
+| --- | --- | --- |
+| 视觉计算与发送 | 图像 U 方向，向右为正 | 图像 V 方向，向下为正 |
+| 当前核对的 STM32 源码 | 图像 V 方向，向下为正 | 图像 U 方向，向右为正 |
+
+两端当前的轴定义不同。比如物块或圆心在主点右侧 30 mm、下方 80 mm，视觉发送 `X=30, Y=80`，上述 STM32 源码会按下方 30 mm、右侧 80 mm 使用。该结论来自对 STM32 工程 `USER/eye_link.c` 的解包和 `USER/eye_station.c` 的控制计算的核对，板上实际烧录版本尚未确认。
+
 ## 构建
 
 以下命令在工作空间根目录执行，已在 ROS 2 Humble 环境验证：
@@ -85,7 +96,15 @@ ros2 launch agv_vision vision_manual.launch.py \
   tested_model_path:=/实际模型/best.engine
 ```
 
-手动任务启动文件默认同时启动浏览器预览，地址为 `http://设备IP:8080`。作业画面以十字标出当前 `0x35` 观测的滤波目标，也可切换查看原始画面。可设置 `enable_web_preview:=false` 关闭网页预览。备用导航到位确认：
+手动任务启动文件默认同时启动浏览器预览，地址为 `http://设备IP:8080`。作业画面以十字标出当前 `0x35` 观测的滤波目标，也可切换查看原始画面。可设置 `enable_web_preview:=false` 关闭网页预览。
+
+串口已连接时，独立任务和主状态机都支持按 `c` 或空格[手动推进当前作业](agv_vision/agv_vision/tasks/README.md#手动推进)。主状态机也可用下面的命令推进一件。完成本站最后一步后，主状态机会按配置进入下一段导航。
+
+```bash
+ros2 topic pub --once /task/cmd std_msgs/msg/String "{data: step}"
+```
+
+导航阶段可用下面的命令确认到位。
 
 ```bash
 ros2 topic pub --once /task/manual_arrive std_msgs/msg/Bool '{data: true}'
@@ -178,7 +197,11 @@ rviz2 -d "$(ros2 pkg prefix --share ls01b_v2)/rviz/ls01b_front.rviz"
 | 两处 `rcs_imu.yaml` | `rcs_imu/config/rcs_imu.yaml`，采用 AGV 原运行配置 |
 | 旧 `rcs_location_algorithm.yaml` | `rcs_imu/config/rcs_imu_algorithm.yaml`，保留 AGV 原运行参数 |
 
-模型及配置通过包路径定位，支持源码启动和普通安装。`AGV_YOLO_MODEL` 仍可覆盖默认 YOLO 路径；截图保存在当前运行目录，也可用 `AGV_SNAPSHOT_DIR` 指定已有目录。普通构建后修改源码配置需重新构建；需要开发期链接时使用 `colcon build --symlink-install`。
+NX 上，原料抓取、粗加工抓回和码垛共用 `agv_vision/agv_vision/tasks/data/close_range_finetune/best_close_range_v2.engine`。缺少该文件时会报错。独立脚本可用 `--model`，主流程可用 `tested_model_path` 显式指定其他模型。非 Jetson 环境的原料、码垛和主流程仍可用 `AGV_YOLO_MODEL` 覆盖默认 ONNX 路径。
+
+黑圆柱障碍检测需要独立的单类模型。NX 启动时优先查找 `agv_vision/models/black_cylinder_yolo26n.engine`，缺失时仍使用同名 ONNX。也可用 `obstacle_model_path` 指定路径。环号数字 CNN 和二维码识别各自使用原有后端。
+
+截图保存在当前运行目录，也可用 `AGV_SNAPSHOT_DIR` 指定已有目录。普通构建后修改源码配置需重新构建，开发期可使用 `colcon build --symlink-install`。
 
 未迁移训练数据、采集图片、标注、训练权重 `.pt`、模型备份、导出压缩包、旧部署补丁、缓存、`.imu_runtime` 构建结果、未使用节点、旧参数文件和依赖已删除脚本的测试。消息包仅保留当前节点使用的 `QRResult.msg`，未迁移无人引用的 `RingDetection.msg`、`VisionStatus.msg`。原始 `/home/zhanghaozhe/agv_vision` 目录保留。
 

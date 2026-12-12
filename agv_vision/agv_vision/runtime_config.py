@@ -50,7 +50,7 @@ _FALLBACK_CONFIG = {
     },
     'turntable_vision': {
         'MAXSIZE': 3.0,
-        'roi': [0, 96, 640, 384],
+        'roi': [0, 0, 640, 480],
     },
     'detection_filter': {
         'confirm_frames': 2,

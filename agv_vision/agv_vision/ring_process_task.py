@@ -17,7 +17,6 @@ from agv_vision.ring_identity_cache import RingIdentityVision
 from agv_vision.camera_modes import DEFAULT_MAIN_CAMERA_RES, MAIN_CAMERA_SIZES
 from agv_vision.coord_converter import calibration_pixel_scale
 from agv_vision.tasks import ring_place_grab as legacy
-from agv_vision.paths import yolo_model_path
 
 
 class RingProcessTask(legacy.RingPlaceGrabTest):
@@ -65,7 +64,7 @@ class RingProcessTask(legacy.RingPlaceGrabTest):
             cv2.rectangle(display,(left,0),(self.width-1,27),(25,25,25),-1)
             cv2.putText(display,f'PREVIEW CC={self.cc_count}',(left+4,18),
                         cv2.FONT_HERSHEY_SIMPLEX,.5,(0,220,255),1)
-        if self.phase==legacy.PHASE_PLACE:
+        if self.phase==legacy.PHASE_PLACE and self.centering.active:
             for roi in self.identity.rois:
                 left,top,right,bottom=roi['box']
                 cv2.rectangle(display,(left,top),(right-1,bottom-1),(0,170,255),1)
@@ -121,7 +120,7 @@ class RingProcessTask(legacy.RingPlaceGrabTest):
 
 
 def add_arguments(parser):
-    parser.add_argument('--ring-digit-backend',choices=('cnn','ocr'),default='cnn')
+    parser.add_argument('--ring-digit-backend',choices=('cnn',),default='cnn')
     parser.add_argument('--ring-digit-model-dir',default='')
     parser.add_argument('--ring-confirm-readings',type=int,default=3)
     parser.add_argument('--ring-change-readings',type=int,default=5)
@@ -150,7 +149,7 @@ def main(argv=None):
     parser.add_argument('--task-code',default='412+321+214+312')
     parser.add_argument('--batch',type=int,choices=(1,2),default=1)
     parser.add_argument('--phase',choices=('place','grab'),default='place')
-    parser.add_argument('--model',default=yolo_model_path())
+    parser.add_argument('--model',default=legacy.GRAB_ENGINE)
     parser.add_argument('--res',type=int,choices=MAIN_CAMERA_SIZES,default=DEFAULT_MAIN_CAMERA_RES)
     parser.add_argument('--conf',type=float,default=.25)
     parser.add_argument('--frames',type=int,default=0)
@@ -170,7 +169,7 @@ def main(argv=None):
         parser.error('任务码必须是有效的四组三位数字')
     if cli.frames<0:
         parser.error('--frames 不能为负数')
-    if cli.manual_step and not legacy.display_available():
+    if not legacy.display_available():
         cli.headless = True
     if cli.headless and not cli.manual_step and cli.image and cli.frames==0:
         cli.frames=30
@@ -205,7 +204,7 @@ def main(argv=None):
     if cli.serial_port:
         if not protocol.connect():
             raise RuntimeError('串口连接失败: '+cli.serial_port)
-        print(f'串口模式: {cli.serial_port} @ {protocol.baud}；放置和抓回均使用0x35，等待真实0x43反馈',flush=True)
+        print(f'串口模式: {cli.serial_port} @ {protocol.baud}；放置和抓回均使用0x35，收到0x43或按c/空格推进一件',flush=True)
     else:
         capture=Capture(); protocol._serial=capture; protocol._connected=True
         protocol.preview_mode=True
@@ -233,7 +232,7 @@ def main(argv=None):
                 # 与原测试脚本一致：先指定MJPEG，再请求标定分辨率并等待驱动生效。
                 legacy.set_camera_resolution(cap,width,height)
         count=0; display=None
-        with legacy.TerminalKeyboard(not cli.serial_port and cli.headless) as keyboard:
+        with legacy.TerminalKeyboard(cli.headless) as keyboard:
             while cli.frames==0 or count<cli.frames:
                 started=time.monotonic()
                 flow.frame_stamp_ns=time.time_ns()
@@ -263,7 +262,7 @@ def main(argv=None):
                     key=cv2.waitKey(1)&255
                 if key in (ord('q'), 27):
                     break
-                if key in (ord('c'), ord(' ')) and not cli.serial_port:
+                if key in legacy.STEP_KEYS:
                     flow.simulate_done()
                 if key == ord('r'):
                     flow.restart()

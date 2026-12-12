@@ -72,7 +72,7 @@ _PAGE = """<!doctype html>
   <button onclick="press('q')">q 退出</button>
   __SAVE_BUTTON__
   <button onclick="press('r')">r 重置</button>
-  <button onclick="press('c')">c 模拟完成</button>
+  <button onclick="press('c')">c 手动推进</button>
   __SPACE_BUTTON__
   <button onclick="press('g')">g 抓取</button>
   <button onclick="press('f')">f 推进</button>
@@ -87,6 +87,11 @@ _PAGE = """<!doctype html>
 <div class="hint">画面为实时 MJPEG。按钮等同于在脚本窗口按对应键。</div>
 <script>
 function press(k){fetch('/key?k='+encodeURIComponent(k)).catch(function(){});}
+document.addEventListener('keydown',function(e){
+  if(e.key.toLowerCase()==='c' && !e.repeat && !e.ctrlKey && !e.metaKey && !e.altKey){
+    press('c');
+  }
+});
 var saveRaw=document.getElementById('save-raw');
 if(saveRaw){document.addEventListener('keydown',function(e){
   if(!e.repeat && !e.ctrlKey && !e.metaKey && !e.altKey && e.key.toLowerCase()==='s'){

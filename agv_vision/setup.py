@@ -21,13 +21,15 @@ for directory in sorted(Path('models').rglob('*')):
         files = sorted(str(path) for path in directory.iterdir() if path.is_file())
         if files:
             data_files.append(('share/' + package_name + '/' + str(directory), files))
-data_files.append(('share/' + package_name + '/models', glob('models/*.onnx')))
+data_files.append(('share/' + package_name + '/models',
+                   glob('models/*.onnx') + glob('models/black_cylinder_yolo26n.engine')))
 
 setup(
     name=package_name,
     version='1.0.0',
     packages=find_packages(exclude=('test', 'test.*')),
-    package_data={package_name: ['web_preview.html']},
+    package_data={package_name: ['web_preview.html'],
+                  'agv_vision.tasks': ['data/close_range_finetune/best_close_range_v2.engine']},
     data_files=data_files,
     install_requires=['setuptools'],
     zip_safe=False,

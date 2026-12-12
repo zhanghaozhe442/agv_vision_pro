@@ -15,6 +15,35 @@ from agv_vision.tasks import ring_place_grab
 
 
 class RingPlacementObservationTests(unittest.TestCase):
+    def test_default_engine_ignores_old_model_environment(self):
+        with patch.dict('os.environ', AGV_YOLO_MODEL='/old/best.onnx'):
+            args = ring_place_grab.parse_args([])
+        self.assertEqual(Path(args.model), Path(ring_place_grab.__file__).resolve().parent /
+                         'data/close_range_finetune/best_close_range_v2.engine')
+        self.assertEqual(ring_place_grab.parse_args(['--model', 'test.onnx']).model, 'test.onnx')
+
+    def test_row_search_preserves_original_coordinates_and_recovers_after_loss(self):
+        detector = ring_place_grab.RingDetector(dict(
+            center_x=960, center_y=540, max_radius=190, hough_scale=.5,
+            min_group_circles=2, track_ring_row=True))
+        frame = np.zeros((1080, 1920, 3), np.uint8)
+        centers = [(420, 570), (960, 606), (1518, 633)]
+        circles = [(x, y, r) for x, y in centers for r in (85, 170)]
+        with patch.object(detector, '_detect_circles', return_value=circles) as detect:
+            full = detector.process_frame(frame)
+            top, bottom = detector._search_rows
+            self.assertGreater(top, 0)
+            self.assertLess(bottom, 540)
+            detect.return_value = [(x, y - 2 * top, r) for x, y, r in circles]
+            tracked = detector.process_frame(frame)
+            self.assertEqual(detect.call_args.args[0].shape, (bottom - top, 960))
+            for key in ('centers_3', 'circles', 'offset_y', 'yaw_angle', 'min_radius'):
+                self.assertEqual(full[key], tracked[key])
+            detect.return_value = []
+            self.assertFalse(detector.process_frame(frame)['detected'])
+            detector.process_frame(frame)
+            self.assertEqual(detect.call_args.args[0].shape, (540, 960))
+
     def make_flow(self, flow_type):
         args = ring_place_grab.parse_args([
             '--colors', '4', '1', '2', '--positions', '3', '1', '2',
@@ -77,7 +106,12 @@ class RingPlacementObservationTests(unittest.TestCase):
                 self.assertEqual(flow.place_count, 0)
                 state(2)
                 self.assertTrue(flow._waiting_done)
-                self.observe_rings(flow, observations, {3: (410, 255)})
+                flow.detector.process_frame.reset_mock()
+                observations.reset_mock()
+                self.observe_rings(flow, observations, {2: (320, 240), 3: (410, 255)})
+                flow.detector.process_frame.assert_not_called()
+                observations.assert_not_called()
+                self.assertEqual(flow._last_slots, {})
                 self.assertEqual(self.last_observation(protocol), (9, 1, 0x20, 2, 0, 0, 0, 2))
                 with patch('agv_vision.tasks.ring_centering.time.monotonic', return_value=10.) as clock:
                     complete()
@@ -95,6 +129,7 @@ class RingPlacementObservationTests(unittest.TestCase):
                 flow.restart()
                 self.assertTrue(flow.centering.active)
                 self.observe_rings(flow, observations, {3: (410, 255)})
+                flow.detector.process_frame.assert_called_once()
                 self.assertEqual(self.last_observation(protocol)[1:4], (1, 0x20, 2))
 
     def test_a_single_ring_position_jump_is_not_transmitted_as_visible(self):

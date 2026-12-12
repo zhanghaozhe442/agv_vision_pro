@@ -11,13 +11,12 @@
 ## 子目录
 
 - [ring_digit_cnn_v5/](ring_digit_cnn_v5/README.md)：轻量环内数字 CNN。
-- [ring_ocr/](ring_ocr/README.md)：通用环号 OCR 模型。
 - [wechat_qrcode/](wechat_qrcode/README.md)：WeChat 二维码模型。
 
 ## 选择规则
 
-YOLO 默认使用本目录 `best.onnx`；`AGV_YOLO_MODEL` 或主流程 `tested_model_path` 可指定其他 ONNX 或 NX `.engine` 文件。
-环号默认使用 [ring_digit_cnn_v5](ring_digit_cnn_v5/README.md)，`ring_digit_backend:=ocr` 切换 [ring_ocr](ring_ocr/README.md)。
+NX 的物料 YOLO 默认使用 `../agv_vision/tasks/data/close_range_finetune/best_close_range_v2.engine`。主流程可用 `tested_model_path` 指定模型。黑圆柱检测单独查找本目录的 `black_cylinder_yolo26n.engine`，缺失时使用同名 ONNX。
+环号默认使用 [ring_digit_cnn_v5](ring_digit_cnn_v5/README.md)。
 [wechat_qrcode](wechat_qrcode/README.md) 用于二维码定位与超分辨率。
 所有路径由 Python 包的 `paths.py` 与读取器定位；普通安装不依赖原始源码目录。
 

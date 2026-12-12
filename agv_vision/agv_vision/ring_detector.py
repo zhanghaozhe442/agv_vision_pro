@@ -44,6 +44,8 @@ class RingDetector:
         self.hough_param2 = cfg.get('hough_param2', 0.85)
         self.min_dist = cfg.get('min_dist', 30)
         self.hough_scale = float(cfg.get('hough_scale', 1.0))
+        self.track_ring_row = cfg.get('track_ring_row', False)
+        self._search_rows = None
         if not (0.25 <= self.hough_scale <= 1.0):
             raise ValueError('hough_scale must be between 0.25 and 1.0')
 
@@ -100,6 +102,7 @@ class RingDetector:
         self.center_y = y
 
     def reset_stability(self):
+        self._search_rows = None
         """重置稳定性跟踪"""
         self._history_x.clear()
         self._history_y.clear()
@@ -170,7 +173,15 @@ class RingDetector:
                 small_bgr = cv2.resize(frame, (sw, sh), interpolation=cv2.INTER_AREA)
                 small = cv2.cvtColor(small_bgr, cv2.COLOR_BGR2GRAY)
             blurred = cv2.GaussianBlur(small, (5, 5), 1.5)
-            raw_circles = self._detect_circles(blurred, scale=s)
+            # 三环同框后只在其所在横带搜索。坐标在分组和计算偏移之前恢复到原图。
+            rows, self._search_rows = self._search_rows, None
+            if rows is None:
+                raw_circles = self._detect_circles(blurred, scale=s)
+            else:
+                top, bottom = rows
+                circles = self._detect_circles(blurred[top:bottom], scale=s)
+                offset = round(top / s)
+                raw_circles = [(x, y + offset, r) for x, y, r in circles]
         else:
             gray = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)
             blurred = cv2.GaussianBlur(gray, (9, 9), 2)
@@ -197,9 +208,12 @@ class RingDetector:
 
         # --- 三环模式 ---
         if len(ring_groups) >= 3:
-            return self._process_three_rings(
+            result = self._process_three_rings(
                 gray, ring_groups[:3], detect_color, result
             )
+            if self.track_ring_row and self.hough_scale == 0.5 and self.max_radius > 0:
+                self._search_rows = self._ring_rows(result['centers_3'], blurred.shape[0])
+            return result
 
         # --- 两环模式 ---
         if len(ring_groups) == 2:
@@ -241,6 +255,17 @@ class RingDetector:
         })
 
         return result
+
+    def _ring_rows(self, centers, height):
+        # 仅跟随横向分离的三环。少环、遮挡或异常排列时下一帧恢复全图。
+        xs, ys = zip(*centers)
+        if min(xs[1] - xs[0], xs[2] - xs[1]) < self.max_radius:
+            return None
+        # 给整圈外再留半径的一半作帧间运动余量。起点对齐 Hough dp=1.5 的网格。
+        padding = 1.5 * self.max_radius
+        top = max(0, math.floor((min(ys) - padding) / 6) * 3)
+        bottom = min(height, math.ceil((max(ys) + padding) / 2))
+        return (top, bottom) if bottom - top < height else None
 
     def _process_three_rings(self, gray, ring_groups, detect_color, result):
         """
@@ -558,8 +583,11 @@ class RingDetector:
         :param gray: 灰度图
         :return: 'black' 或 'unknown' (仅用于可视化/状态, 不参与定位逻辑)
         """
-        h, w = gray.shape[:2]
-        mask = np.zeros((h, w), dtype=np.uint8)
+        # 黑环标注只需要外接矩形，避免每个目标都扫描整张原图。
+        left, top = max(0, cx - radius), max(0, cy - radius)
+        gray = gray[top:cy + radius + 1, left:cx + radius + 1]
+        cx, cy = cx - left, cy - top
+        mask = np.zeros(gray.shape, dtype=np.uint8)
 
         # 外圆
         cv2.circle(mask, (cx, cy), radius, 255, -1)

@@ -163,7 +163,11 @@ class TurntableFeedbackTests(unittest.TestCase):
         self.assertFalse(self.flow._awaiting_grab_feedback)
 
     def test_circle_requires_stable_triplet_and_uses_the_material_frame_number(self):
-        triplet = self.materials_around(40, 130)
+        self.flow.converter = turntable.CoordConverter(
+            fx=200, fy=200, cx=320, cy=240, dist_coeffs=[0.] * 5)
+        triplet = self.materials_around(360, 370)
+        for material in triplet:
+            material['cx'] = material['box'][0]
         self.flow.ros_pub = Mock()
         self.flow.detector.detect_all.side_effect = [
             triplet, triplet, triplet[:2], triplet, triplet, triplet,
@@ -192,6 +196,50 @@ class TurntableFeedbackTests(unittest.TestCase):
         self.assertTrue(all(entry[2] == 0x60 for entry in centers[:8]))
         self.assertEqual(centers[-1][2:6], (0x61, 0, 170, 150))
         self.assertEqual(centers[-1][0], self.observations()[-2][0])
+
+    def test_triplet_preview_and_wire_share_center_despite_different_box_widths(self):
+        self.flow.converter = turntable.CoordConverter(
+            fx=240, fy=200, cx=320, cy=240, dist_coeffs=[0.] * 5)
+        points = [(298, 90), (442, 90), (370, 270)]
+        materials = [
+            dict(color_id=color, cy=v, box=(u - half, v - half, u + half, v + half))
+            for (u, v), color, half in zip(points, (4, 2, 1), (40, 54, 39))
+        ]
+        self.flow.detector.detect_all.return_value = materials
+        self.flow.detector.box_width_to_mm.side_effect = (
+            lambda box, converter: converter.material_pixel_to_mm(
+                (box[0] + box[2]) / 2, (box[1] + box[3]) / 2, box[2] - box[0]))
+
+        self.flow.step_frame(self.frame)
+        first = self.flow.draw(self.frame)
+        self.assertEqual(self.observations()[-1][2], 0x60)
+        for u, v in points:
+            np.testing.assert_array_equal(first[v, u], (0, 165, 255))
+
+        for _ in range(2):
+            self.flow.step_frame(self.frame)
+        confirmed = self.flow.draw(self.frame)
+        # 去畸变后的平面圆心在 (370,170) 像素，三框宽度的深度中位数为 137.5 mm。
+        sent_xy = (29, -48)
+        self.assertEqual(self.observations()[-1][4:6], sent_xy)
+        u, v = self.flow.converter.project_target(*sent_xy, 137.5)
+        np.testing.assert_array_equal(confirmed[v, u], (255, 230, 60))
+
+        self.flow.detector.detect_all.return_value = []
+        self.flow.step_frame(self.frame)
+        missing = self.flow.draw(self.frame)
+        for u, v in points:
+            np.testing.assert_array_equal(missing[v, u], (0, 0, 0))
+
+    def test_short_arc_recovers_exact_circle_center(self):
+        for angle in np.linspace(0.2, 1.8, 12):
+            x = 170 + 100 * np.cos(angle)
+            y = 150 + 100 * np.sin(angle)
+            self.flow.detector.detect_all.return_value = [
+                dict(color_id=4, cy=y, box=(x, y, x + 5, y + 5))]
+            self.flow.step_frame(self.frame)
+        centers = self.observations()[1::2]
+        self.assertEqual(centers[-1][2:6], (0x61, 0, 170, 150))
 
     def test_alignment_reads_maxsize_from_runtime_config(self):
         with TemporaryDirectory() as temp:

@@ -15,10 +15,66 @@ TASKS = Path(__file__).resolve().parents[1] / 'agv_vision' / 'tasks'
 sys.path.insert(0, str(TASKS.parents[1]))
 
 from agv_vision.serial_protocol import STM32Protocol
+from agv_vision import paths
 from agv_vision.tasks import ring_place, ring_place_grab, stack_place, turntable_grab
 
 
 class TaskScriptEntrypointTests(unittest.TestCase):
+    @patch.object(paths, 'IS_JETSON', True)
+    @patch.dict(os.environ, AGV_YOLO_MODEL='/old/best.onnx')
+    def test_nx_material_defaults_share_v2_engine(self):
+        engine = str(TASKS / 'data/close_range_finetune/best_close_range_v2.engine')
+        self.assertEqual(paths.yolo_model_path(TASKS.parents[1]), engine)
+        self.assertEqual(turntable_grab.parse_args([]).model, engine)
+        self.assertEqual(ring_place_grab.parse_args([]).model, engine)
+        args = '--dry-run --first-round-colors 1 2 4 --first-round-positions 1 2 3 --slot-colors 1 2 4'.split()
+        self.assertEqual(stack_place.parse_args(args).model, engine)
+        self.assertEqual(stack_place.parse_args(args + ['--model', 'custom.engine']).model,
+                         'custom.engine')
+
+    @patch.object(paths, 'IS_JETSON', True)
+    def test_obstacles_only_select_a_dedicated_engine_when_present(self):
+        with TemporaryDirectory() as root:
+            model = Path(root) / 'models/black_cylinder_yolo26n.onnx'
+            model.parent.mkdir()
+            model.touch()
+            self.assertEqual(paths.obstacle_model_path(root), str(model))
+            model.with_suffix('.engine').touch()
+            self.assertEqual(paths.obstacle_model_path(root), str(model.with_suffix('.engine')))
+            with patch.object(paths, 'IS_JETSON', False):
+                self.assertEqual(paths.obstacle_model_path(root), str(model))
+
+    def test_connected_terminal_c_advances_even_without_a_detection(self):
+        frame = np.zeros((480, 640, 3), dtype=np.uint8)
+        for task, factory, extra, count_field in (
+                (turntable_grab, turntable_grab.MergeTurntableLoop, ['--seq', '234+123'], 'done_count'),
+                (ring_place_grab, ring_place_grab.RingPlaceGrabTest, ['--ring-id-mode', 'tracking'], 'place_count'),
+                (ring_place, ring_place.RingPlaceTest, [], 'place_count')):
+            with self.subTest(task=task.__name__):
+                protocol = STM32Protocol()
+                protocol._connected = True
+                protocol._serial = Mock(is_open=True, write=Mock(side_effect=len))
+                args = task.parse_args(['--no-ros', '--res', '640', *extra])
+                args.headless = True
+                keyboard = Mock(read=Mock(side_effect=[ord('c'), ord(' '), ord('q')]))
+                with patch.object(turntable_grab, 'YoloDetector'), \
+                        patch.object(turntable_grab, 'create_material_detector'), \
+                        patch.object(ring_place_grab, 'create_material_detector'), \
+                        patch.object(ring_place, 'RingIdentityVision'), \
+                        patch.object(task, 'TerminalKeyboard') as terminal:
+                    terminal.return_value.__enter__.return_value = keyboard
+                    flow = factory(args, protocol=protocol)
+                    self.addCleanup(flow.close)
+                    flow.cap = Mock(read=Mock(return_value=(True, frame)))
+                    flow.show_window = False
+                    flow.draw = Mock(return_value=frame)
+                    flow.step_frame = Mock(return_value=False)
+                    if task is ring_place_grab:
+                        flow.run()
+                    else:
+                        flow.run(keyboard)
+                    self.assertEqual(getattr(flow, count_field), 2)
+
     def test_direct_scripts_work_with_an_older_package_on_pythonpath(self):
         with TemporaryDirectory() as temp:
             old_package = Path(temp) / 'agv_vision'

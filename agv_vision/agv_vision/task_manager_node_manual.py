@@ -17,6 +17,7 @@
 2. ROS 话题：外部向 /task/manual_arrive 发布 std_msgs/msg/Bool(data=True)
              或向 /task/cmd 发布 std_msgs/msg/String(data='next')
 3. 兼容下位机信号：若单片机恢复发送 /serial_bridge/car_reached，依然能自动响应
+4. 工位作业时按 c 或空格，或向 /task/cmd 发布 step，手动推进当前件。
 
 任务流程：
   起点 -> [按键] -> 二维码区(按键确认到达后触发扫码识别4组任务码，或 fallback 用固定码)
@@ -27,6 +28,7 @@
 """
 
 import atexit
+from collections import deque
 from concurrent.futures import Future
 import json
 import math
@@ -240,6 +242,8 @@ class StagePreview:
                             scale, (0, 220, 255))
         for row, (payload, depth, reference, queued) in enumerate(observations):
             seq, job, target_type, flags, label, x, y, yaw, _ = payload
+            if target_type == 6:
+                self.flow.draw_center_fit(display, label_y=84, show_sent=False)
             name = self.TARGET_NAMES.get(target_type, f'TYPE {target_type}')
             status = 'ROS QUEUED' if queued else 'NOT QUEUED'
             text = f'{name}  job={job} label={label} seq={seq}  '
@@ -311,7 +315,8 @@ class KeyboardListener:
                     if not line:
                         time.sleep(0.1)
                         continue
-                    self.callback('enter')
+                    key = line.rstrip('\r\n')
+                    self.callback(key if key in ('c', 'C', ' ') else 'enter')
                 except Exception:
                     break
             return
@@ -397,8 +402,7 @@ class TaskManagerNodeManual(HeartbeatTaskMixin, Node):
 
         self._init_mcu_heartbeat()
         self.modules = load_tested_modules(self.get_parameter('tested_scripts_dir').value)
-        self.declare_parameter('tested_model_path', os.environ.get('AGV_YOLO_MODEL') or
-                               yolo_model_path())
+        self.declare_parameter('tested_model_path', yolo_model_path())
         self.nav_timeout = float(self.get_parameter('nav_timeout_sec').value)
         self.qr_search_step = self.get_parameter('qr_search_step_mm').value
         self.qr_search_max = self.get_parameter('qr_search_max').value
@@ -515,7 +519,7 @@ class TaskManagerNodeManual(HeartbeatTaskMixin, Node):
                                '(false 时不发送 MOVE_ABS / 0x21)')
         self.get_logger().info('话题推进方式: ros2 topic pub --once /task/manual_arrive std_msgs/msg/Bool "{data: true}"')
         self.get_logger().info('画面随当前测试阶段切换；本节点订阅 /camera/image_raw，需要 camera_node 提供图像')
-        self.get_logger().info('作业依赖 serial_bridge_node 的 connected 状态和 crane_done 反馈')
+        self.get_logger().info('站内作业按 c/空格或发 /task/cmd step 手动推进，串口反馈仍有效')
         self.get_logger().info('=' * 65)
 
         # 导航和扫码期间异步完成 CUDA 初始化及首次推理。
@@ -572,9 +576,18 @@ class TaskManagerNodeManual(HeartbeatTaskMixin, Node):
 
     # ---------------- 按键与话题回调 ----------------
 
-    def _on_key_pressed(self, key):
-        """终端键盘按键触发"""
-        self.trigger_manual_arrive(source="终端按键")
+    def _on_key_pressed(self, key, source='终端按键'):
+        if self.flow is not None and key in ('c', 'C', ' '):
+            self._request_job_step(source)
+        else:
+            self.trigger_manual_arrive(source=source)
+
+    def _request_job_step(self, source):
+        # 终端在独立线程读键，实际推进与 ROS 反馈、相机处理在同一执行线程。
+        flow = self.flow
+        if (flow is not None and self.stage and self.state != 'tested_error'
+                and self.protocol.is_connected):
+            self._manual_steps.append((flow, source))
 
     def _manual_arrive_topic_callback(self, msg):
         """ROS /task/manual_arrive 话题触发"""
@@ -602,7 +615,9 @@ class TaskManagerNodeManual(HeartbeatTaskMixin, Node):
         """ROS /task/cmd 话题字符串触发"""
         raw = msg.data.strip()
         cmd = raw.lower()
-        if cmd in ('next', 'arrive', 'reach', 'step', 'ok', 'go', '1'):
+        if self.flow is not None and cmd in ('step', 'next', 'c'):
+            self._request_job_step(f'/task/cmd {cmd}')
+        elif cmd in ('next', 'arrive', 'reach', 'step', 'ok', 'go', '1'):
             self.trigger_manual_arrive(source=f"ROS指令 /task/cmd '{cmd}'")
         elif cmd in ('fallback', 'skip_qr', 'use_fixed') and self.state == STATE_GOTO_QR:
             self._use_fallback_task_code(source=f"ROS指令 /task/cmd '{cmd}'")
@@ -638,7 +653,7 @@ class TaskManagerNodeManual(HeartbeatTaskMixin, Node):
         elif self.state == STATE_IDLE:
             print('\n[按键提醒] 尚在启动准备，请等待导航提示；若提示 waiting serial bridge，请先连接串口桥。')
         else:
-            print(f"\n\033[1;33m[按键提醒] 当前正在进行作业阶段 ({self.state})，按键已忽略。\033[0m")
+            print(f'当前状态 {self.state} 无需确认到位，作业中可按 c/空格推进一件。')
 
     # ---------------- 导航提示交互 ----------------
 
@@ -985,6 +1000,7 @@ class TaskManagerNodeManual(HeartbeatTaskMixin, Node):
         self.protocol.is_crane_done, self.protocol.on_rx_data = False, None
         self.protocol.on_mcu_state = self.protocol.on_crane_done = None
         self._manual_arrive_requested = False
+        self._manual_steps = deque(maxlen=1)
         colors, positions = self._get_batch_data()
         res = self.get_parameter('main_camera_res').value
         if res not in MAIN_CAMERA_SIZES:
@@ -1036,6 +1052,9 @@ class TaskManagerNodeManual(HeartbeatTaskMixin, Node):
             raise ValueError('未知区域任务: ' + stage)
 
         self.stage = stage
+        if stage in ('turntable', 'process', 'stack'):
+            active = self.flow.material_detector if stage == 'process' else self.flow.detector
+            self.get_logger().info(f'{stage} 物料模型 {model} ({getattr(active, "backend", "hsv")})')
         self._stage_preview = StagePreview(self.flow, self.protocol)
         self.state = f'b{self.current_batch}_{stage}'
         self._consumed_frame = self._frame_number
@@ -1076,6 +1095,11 @@ class TaskManagerNodeManual(HeartbeatTaskMixin, Node):
         self._send_navigate(zone)
 
     def _step_stage(self):
+        if self._manual_steps:
+            flow, source = self._manual_steps.popleft()
+            if flow is self.flow and flow.phase not in ('round_done', 'done', 'DONE', 'ERROR'):
+                self.get_logger().info(f'[{source}] 手动推进 {self.state} / {flow.phase}')
+                flow.simulate_done()
         # 完成回调已推进最后一件，即使相机停帧也要结束本站。
         if self.flow.phase in ('round_done', 'done', 'DONE'):
             self._finish_stage()
@@ -1324,7 +1348,9 @@ class TaskManagerNodeManual(HeartbeatTaskMixin, Node):
         pending = self._manual_arrive_requested
         scanning_qr = (self.state == STATE_GOTO_QR and getattr(self, '_qr_arrived', False)
                        and getattr(self, 'enable_qr_scan', True))
-        if not enabled:
+        if self.flow is not None:
+            label = 'PRESS C TO STEP JOB'
+        elif not enabled:
             label = 'BUSY: WAIT FOR JOB'
         elif pending:
             label = 'RESCAN REQUESTED' if scanning_qr else 'ARRIVAL RECORDED'
@@ -1357,7 +1383,7 @@ class TaskManagerNodeManual(HeartbeatTaskMixin, Node):
             cv2.imshow(self._window_name, display)
             key = cv2.waitKey(1) & 0xff
             if key in (10, 13, 32, ord('c'), ord('C'), ord('n'), ord('N')):
-                self.trigger_manual_arrive(source='画面按键')
+                self._on_key_pressed(chr(key), source='画面按键')
         except cv2.error as error:
             self.show_debug = False
             self.get_logger().warn(f'画面窗口不可用，继续发布 ROS 图像: {error}')

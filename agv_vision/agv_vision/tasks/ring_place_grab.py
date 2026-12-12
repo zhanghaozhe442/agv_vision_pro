@@ -22,7 +22,7 @@ SSH 登录时可直接查看检测画面与控制阶段状态。
 按键:
     q        退出
     s        保存原始分辨率 PNG（无框、无文字），默认存到当前目录
-    c/空格   串口未连接时: 模拟收到 crane_done (推进流程)
+    c/空格   手动推进当前件，串口保持连接
     r        从放置阶段环1重新开始
 """
 
@@ -40,8 +40,7 @@ if __package__ in (None, ''):
 import cv2
 import numpy as np
 
-from agv_vision.paths import package_share, snapshot_dir, yolo_model_path
-PROJECT_DIR = str(package_share())
+from agv_vision.paths import material_engine_path, snapshot_dir
 
 from agv_vision.ring_detector import RingDetector
 from agv_vision.ring_slot_tracker import RingSlotTracker
@@ -52,6 +51,7 @@ from agv_vision.material_detector import create_material_detector
 from agv_vision.camera_modes import DEFAULT_MAIN_CAMERA_RES, MAIN_CAMERA_SIZES
 from agv_vision.coord_converter import CoordConverter, INTRINSICS, calibration_pixel_scale
 from agv_vision.detection_filter import DetectionFilter, RingYawFilter, KalmanFilter
+from agv_vision.tasks.manual_step import STEP_KEYS, StepGuard
 from agv_vision.tasks.ring_centering import CENTER_RING, RingCentering, serialized
 from agv_vision.tasks.target_prediction import TimedKalmanFilter
 from agv_vision.tasks.web_view import (
@@ -75,6 +75,7 @@ SERIAL_RESCAN_INTERVAL = 2.0
 SLOT_COLORS = {1: (0, 0, 255), 2: (0, 255, 0), 3: (255, 0, 0)}
 CAMERA_FPS = 30
 GRAB_PREDICTION_SEC = 0.5
+GRAB_ENGINE = material_engine_path()
 
 
 PHASE_PLACE = 'place'
@@ -106,23 +107,6 @@ def parse_args(argv):
                    help='抓回的物料顺序及车上槽位1/2/3颜色；默认与放置顺序相同')
     p.add_argument('--ring-id-mode', choices=('digits', 'tracking'), default='digits',
                    help='环号来源：默认识别环内印刷数字；tracking仅保留旧版调试')
-    p.add_argument('--ring-ocr-model-dir', default=None,
-                   help='离线环号OCR模型目录')
-    # NX 上 OCR 单次约2秒，默认放宽确认条件；需要原严格模式时用 --ocr-strict。
-    p.add_argument('--ocr-min-conf', type=float, default=0.6,
-                   help='OCR数字最低置信度 (默认 %(default)s，原严格值0.92)')
-    p.add_argument('--ocr-confirm', type=int, default=1,
-                   help='连续几次OCR结果一致才确认环号 (默认 %(default)s，原严格值3)')
-    p.add_argument('--ocr-memory-sec', type=float, default=10.0,
-                   help='环号识别后保持多少秒 (默认 %(default)s，原严格值1.5)')
-    p.add_argument('--ocr-max-age', type=float, default=6.0,
-                   help='后台OCR结果最长有效期秒 (默认 %(default)s，原0.8/NX 3.5)')
-    p.add_argument('--ocr-threads', type=int, default=0,
-                   help='OCR线程数，0=按CPU核数 (默认 %(default)s，原2)')
-    p.add_argument('--ocr-all-rotations', action='store_true',
-                   help='每次都识别4个方向(慢)；默认先识别正向，读不出才补其他方向')
-    p.add_argument('--ocr-strict', action='store_true',
-                   help='恢复原严格参数(0.92/3次/1.5秒/4方向/2线程)')
     p.add_argument('--dz-center', '--align-center', type=float, nargs=2, help=argparse.SUPPRESS)
     p.add_argument('--dz-size', type=float, nargs=2, help=argparse.SUPPRESS)
     p.add_argument('--dz-frames', type=int, help=argparse.SUPPRESS)
@@ -133,9 +117,9 @@ def parse_args(argv):
     p.add_argument('--min-dist', type=int, default=None,
                    help='环间最小距离px (默认: 320=16, 640=30)')
     p.add_argument('--hough-scale', type=float, default=0.5,
-                   help='Hough圆检测缩放比例，0.5=320x240提速约5倍 (默认 %(default)s)')
-    p.add_argument('--model', default=yolo_model_path(),
-                   help='抓取物体的 YOLO ONNX 或 TensorRT engine 模型路径')
+                   help='Hough 圆检测缩放比例，1080p 默认缩放到 960x540')
+    p.add_argument('--model', default=GRAB_ENGINE,
+                   help='指定抓回模型，默认固定使用 %(default)s')
     p.add_argument('--conf', type=float, default=0.25,
                    help='YOLO 置信度阈值 (默认0.25)')
     p.add_argument('--iou', type=float, default=0.45,
@@ -291,6 +275,7 @@ class RingPlaceGrabTest:
         self.yaw_filter = RingYawFilter()
         self.target_filter = DetectionFilter()
         self.centering = RingCentering(2)
+        self.step_guard = StepGuard()
         self.grab_filter = DetectionFilter(response=1)
         self.grab_kalman = TimedKalmanFilter(
             self.grab_filter.jump_mm, GRAB_PREDICTION_SEC, nominal_fps=CAMERA_FPS)
@@ -362,6 +347,7 @@ class RingPlaceGrabTest:
             'hough_param2': 0.80 if hough_scale < 1.0 else 0.85,
             'min_dist': args.min_dist,
             'hough_scale': hough_scale,
+            'track_ring_row': self.width == 1920 and hough_scale == 0.5,
             'min_group_circles': 2 if hough_scale < 1.0 else 3,
             'stability_frames': 8,
             'stability_threshold': 5.0,
@@ -370,6 +356,7 @@ class RingPlaceGrabTest:
         self.detector.set_center(self.width // 2, self.height // 2)
 
         self.material_detector = create_material_detector(
+            mode='yolo' if str(args.model).lower().endswith('.engine') else None,
             model_path=args.model, conf=args.conf, iou=args.iou,
             center_x=self.converter.cx, center_y=self.converter.cy,
         )
@@ -378,26 +365,17 @@ class RingPlaceGrabTest:
         self.digit_reader = None
         self.identity_worker = None
         if args.ring_id_mode == 'digits':
-            if args.ocr_strict:
-                self.digit_reader = RingDigitReader(model_dir=args.ring_ocr_model_dir)
-                self.slot_tracker = NumberedRingTracker(match_dist=90.0 * calibration_pixel_scale(self.width),
-                                                        memory_seconds=1.5)
-                self.identity_worker = AsyncRingIdentifier(self.digit_reader, self.material_detector)
-            else:
-                self.digit_reader = RingDigitReader(
-                    model_dir=args.ring_ocr_model_dir, min_confidence=args.ocr_min_conf,
-                    upright_first=not args.ocr_all_rotations, rotation_margin=0.0,
-                    threads=args.ocr_threads, use_cuda='auto')
-                self.slot_tracker = NumberedRingTracker(
-                    match_dist=90.0 * calibration_pixel_scale(self.width), confirm_frames=max(1, args.ocr_confirm),
-                    min_confidence=args.ocr_min_conf, memory_seconds=args.ocr_memory_sec,
-                    strict_revision=False)
-                self.identity_worker = AsyncRingIdentifier(
-                    self.digit_reader, self.material_detector,
-                    interval=0.05, max_age=args.ocr_max_age)
-            print(f'✅ 环号OCR: strict={args.ocr_strict} conf>={self.slot_tracker.min_confidence} '
+            self.digit_reader = RingDigitReader()
+            self.slot_tracker = NumberedRingTracker(
+                match_dist=90.0 * calibration_pixel_scale(self.width),
+                confirm_frames=1, min_confidence=0.6,
+                memory_seconds=10.0, strict_revision=False)
+            self.identity_worker = AsyncRingIdentifier(
+                self.digit_reader, self.material_detector,
+                interval=0.05, max_age=6.0)
+            print(f'✅ 环号识别(CNN): conf>={self.slot_tracker.min_confidence} '
                   f'confirm={self.slot_tracker.confirm_frames} memory={self.slot_tracker.memory_seconds}s '
-                  f'max_age={self.identity_worker.max_age}s upright_first={self.digit_reader.upright_first}')
+                  f'max_age={self.identity_worker.max_age}s')
         else:
             self.slot_tracker = RingSlotTracker(
                 max_id=3, match_dist=90.0 * calibration_pixel_scale(self.width),
@@ -485,6 +463,11 @@ class RingPlaceGrabTest:
             worker.close()
 
     def _stream_place_target(self, result, slot_mm, ring):
+        if not self.centering.active:
+            # MCU 已记录基准位。保持逐帧 0x35 和件号，不复用上次可见坐标或 ROI。
+            self.last_mm = None
+            self.stm32.observe_ring(2, self.place_idx + 1, ring, None, 0., ())
+            return
         target = self.target_filter.update(slot_mm.get(ring))
         yaw = self.yaw_filter.update(result)
         self.last_mm = target
@@ -512,6 +495,8 @@ class RingPlaceGrabTest:
         if self.phase == PHASE_PLACE and self.centering.update(state):
             self._waiting_done = True
             self._send_t0 = time.time()
+            self._slot_tracking_status = ''
+            self._slot_px, self._slot_depths, self._slot_labels = {}, {}, []
             self._ros_log('MCU 已完成 P0，等待三件放置反馈')
 
     @serialized
@@ -523,8 +508,12 @@ class RingPlaceGrabTest:
             if not self.centering.accept_placement(self.place_count):
                 self._ros_log('忽略参考对中期间或重复的 0x43')
                 return False
+            if not self.step_guard.accept(manual=False):
+                return False
             self._on_step_done('放置')
         elif self.phase == PHASE_GRAB and self._waiting_done:
+            if not self.step_guard.accept(manual=False):
+                return False
             self._on_step_done('抓取')
         else:
             return False
@@ -661,8 +650,9 @@ class RingPlaceGrabTest:
         next_step = '等待手动推进' if self.manual_step else '发送当前目标坐标并等待0x43'
         print(f'➡️  [{tag}] 切换到物理环{self.target_ring}，{next_step}')
 
+    @serialized
     def simulate_done(self):
-        if self.phase in (PHASE_PLACE, PHASE_GRAB):
+        if self.phase in (PHASE_PLACE, PHASE_GRAB) and self.step_guard.accept(manual=True):
             tag = '放置' if self.phase == PHASE_PLACE else '抓取'
             message = f'手动推进 {tag} 环{self.target_ring}'
             print(message)
@@ -694,6 +684,7 @@ class RingPlaceGrabTest:
         self.slot_tracker.reset()
         self._reset_ring_state()
         self.centering.reset()
+        self.step_guard = StepGuard()
         self._last_result, self._last_slots = {}, {}
         self._reason = 'restart: centering ring2'
         print('🔄 重新开始: 先对中 2 号环')
@@ -705,8 +696,9 @@ class RingPlaceGrabTest:
         self._last_result, self._last_slots = {}, {}
         if self.phase == PHASE_PLACE:
             if not self._consume_step_done():
-                self._last_result = self.detector.process_frame(frame)
-                self._last_slots = self._detect_slots(self._last_result, frame)
+                if self.centering.active:
+                    self._last_result = self.detector.process_frame(frame)
+                    self._last_slots = self._detect_slots(self._last_result, frame)
                 self.step_place(self._last_result, self._last_slots)
         elif self.phase == PHASE_GRAB:
             self.step_grab(frame)
@@ -835,16 +827,17 @@ class RingPlaceGrabTest:
 
     def run(self):
         print(f'✅ 摄像头: {self.cam_idx} {self.width}x{self.height}')
+        print(f'抓回模型 {self.args.model} ({getattr(self.material_detector, "backend", "hsv")})')
         print(f'✅ 放置顺序: {self.place_order} | '
               f'抓取物理环位: {self.grab_order}，环号模式={self.args.ring_id_mode} '
               f'(radius {self.args.min_radius}-{self.args.max_radius})')
         if self.manual_step:
             print('手动预演：实时相机，串口关闭。按 c/空格推进一件，r 重置，q 退出')
         else:
-            print('放置和抓回均使用 0x35，收到 0x43 推进当前件')
+            print('放置和抓回均使用 0x35，收到 0x43 或按 c/空格推进一件')
         headless = getattr(self.args, 'headless', not os.environ.get('DISPLAY'))
         if headless and not self.manual_step:
-            print('无窗口模式：串口断开时 c/空格模拟完成，r 重置，q/Ctrl+C 退出')
+            print('无窗口模式：c/空格手动推进，r 重置，q/Ctrl+C 退出')
         print(f'按 s 保存无标记原图，目录：{snapshot_dir()}')
         print('-' * 60)
 
@@ -910,7 +903,7 @@ class RingPlaceGrabTest:
                         save_raw_snapshot(frame, 'ring_place_grab')
                     elif key == ord('r'):
                         self.restart()
-                    elif key in (ord('c'), ord(' ')) and not self.stm32.is_connected:
+                    elif key in STEP_KEYS:
                         self.simulate_done()
 
         finally:
