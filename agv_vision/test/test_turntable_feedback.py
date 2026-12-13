@@ -5,7 +5,6 @@ import io
 from pathlib import Path
 import sys
 import struct
-from tempfile import TemporaryDirectory
 import threading
 import unittest
 from unittest.mock import Mock, patch
@@ -111,18 +110,18 @@ class TurntableFeedbackTests(unittest.TestCase):
         self.assertEqual(self.flow.done_count, 0)
         self.assertEqual(self.flow.phase, turntable.PHASE_CRANE)
 
-    def test_streams_filtered_moving_target_and_reports_a_missing_frame(self):
+    def test_streams_raw_moving_target_and_reports_a_missing_frame(self):
         self.flow.detector.detect_all.side_effect = [
             self.materials_around(x, 130)[:1] for x in (60, 70, 80)
         ] + [[], self.materials_around(95, 130)[:1]]
         for _ in range(5):
             self.flow.step_frame(self.frame)
-        first, confirmed, moved, missed, recovered = self.observations()[::2]
+        first, confirmed, moved, missed, recovered = self.observations()
         self.assertEqual(first[1:8], (1, 0x10, 1, 0, 0, 0, 1))
         self.assertEqual(confirmed[1:8], (1, 0x11, 1, 80, 130, 0, 1))
-        self.assertTrue(80 < moved[4] < 90)
+        self.assertEqual(moved[4:6], (90, 130))
         self.assertEqual(missed[1:8], (1, 0x10, 1, 0, 0, 0, 1))
-        self.assertTrue(recovered[2] & 1)
+        self.assertEqual(recovered[2:6], (0x11, 1, 105, 130))
 
     def test_material_coordinates_project_back_to_box_center(self):
         converter = self.flow.converter
@@ -145,7 +144,7 @@ class TurntableFeedbackTests(unittest.TestCase):
             color_id=3, cy=150, box=(80, 130, 120, 170)))
         self.flow.step_frame(self.frame)
         self.flow.step_frame(self.frame)
-        self.assertEqual([entry[2:6] for entry in self.observations()[::2]],
+        self.assertEqual([entry[2:6] for entry in self.observations()],
                          [(0x10, 1, 0, 0), (0x10, 1, 0, 0), (0x11, 1, 80, 130)])
 
     def test_order_assigns_slots_in_sequence(self):
@@ -162,98 +161,32 @@ class TurntableFeedbackTests(unittest.TestCase):
         self.assertEqual(self.flow.done_count, 0)
         self.assertFalse(self.flow._awaiting_grab_feedback)
 
-    def test_circle_requires_stable_triplet_and_uses_the_material_frame_number(self):
-        self.flow.converter = turntable.CoordConverter(
-            fx=200, fy=200, cx=320, cy=240, dist_coeffs=[0.] * 5)
-        triplet = self.materials_around(360, 370)
-        for material in triplet:
-            material['cx'] = material['box'][0]
-        self.flow.ros_pub = Mock()
-        self.flow.detector.detect_all.side_effect = [
-            triplet, triplet, triplet[:2], triplet, triplet, triplet,
-        ]
-        for frame_seq in range(253, 259):
-            self.flow.step_frame(self.frame, frame_seq)
+    def test_first_job_reports_one_material_per_frame_even_with_three_blocks(self):
+        self.flow.detector.detect_all.return_value = self.materials_around(60, 130)
+        for seq in range(253, 259):
+            self.flow.step_frame(self.frame, seq)
         observations = self.observations()
-        self.assertEqual(len(observations), 12)
-        self.assertTrue(all(obs[2] == 0x60 for obs in observations[1:-1:2]))
-        self.assertEqual(observations[-2][:4], (2, 1, 0x11, 1))
-        self.assertEqual(observations[-1], (2, 1, 0x61, 0, 40, 130, 0, 1, 0))
-        center_logs = [call.args[0] for call in self.flow.ros_pub.publish.call_args_list
-                       if 'type=6' in call.args[0] and 'xy=None' not in call.args[0]]
-        self.assertEqual(center_logs, [
-            'TX VISION_OBS(0x35) job=1 type=6 label=0 xy=(40.0, 130.0) -> SENT',
-        ])
+        self.assertEqual([o[0] for o in observations], [253, 254, 255, 0, 1, 2])
+        self.assertTrue(all(o[2] >> 4 == 1 for o in observations))
+        self.assertEqual(observations[-1], (2, 1, 0x11, 1, 70, 130, 0, 1, 0))
+        self.assertEqual(self.flow.detector.box_width_to_mm.call_count, 6)
+        self.flow.draw(self.frame)
 
-    def test_single_moving_block_estimates_center_but_static_block_does_not(self):
-        for angle in [0.] * 8 + list(np.linspace(0, 2.1, 30)):
-            x = 170 + 100 * np.cos(angle)
-            y = 150 + 100 * np.sin(angle)
-            self.flow.detector.detect_all.return_value = [
-                dict(color_id=4, cy=y, box=(x, y, x + 5, y + 5))]
-            self.flow.step_frame(self.frame)
-        centers = self.observations()[1::2]
-        self.assertTrue(all(entry[2] == 0x60 for entry in centers[:8]))
-        self.assertEqual(centers[-1][2:6], (0x61, 0, 170, 150))
-        self.assertEqual(centers[-1][0], self.observations()[-2][0])
-
-    def test_triplet_preview_and_wire_share_center_despite_different_box_widths(self):
-        self.flow.converter = turntable.CoordConverter(
-            fx=240, fy=200, cx=320, cy=240, dist_coeffs=[0.] * 5)
-        points = [(298, 90), (442, 90), (370, 270)]
-        materials = [
-            dict(color_id=color, cy=v, box=(u - half, v - half, u + half, v + half))
-            for (u, v), color, half in zip(points, (4, 2, 1), (40, 54, 39))
-        ]
-        self.flow.detector.detect_all.return_value = materials
-        self.flow.detector.box_width_to_mm.side_effect = (
-            lambda box, converter: converter.material_pixel_to_mm(
-                (box[0] + box[2]) / 2, (box[1] + box[3]) / 2, box[2] - box[0]))
-
-        self.flow.step_frame(self.frame)
-        first = self.flow.draw(self.frame)
-        self.assertEqual(self.observations()[-1][2], 0x60)
-        for u, v in points:
-            np.testing.assert_array_equal(first[v, u], (0, 165, 255))
-
-        for _ in range(2):
-            self.flow.step_frame(self.frame)
-        confirmed = self.flow.draw(self.frame)
-        # 去畸变后的平面圆心在 (370,170) 像素，三框宽度的深度中位数为 137.5 mm。
-        sent_xy = (29, -48)
-        self.assertEqual(self.observations()[-1][4:6], sent_xy)
-        u, v = self.flow.converter.project_target(*sent_xy, 137.5)
-        np.testing.assert_array_equal(confirmed[v, u], (255, 230, 60))
-
-        self.flow.detector.detect_all.return_value = []
-        self.flow.step_frame(self.frame)
-        missing = self.flow.draw(self.frame)
-        for u, v in points:
-            np.testing.assert_array_equal(missing[v, u], (0, 0, 0))
-
-    def test_short_arc_recovers_exact_circle_center(self):
-        for angle in np.linspace(0.2, 1.8, 12):
-            x = 170 + 100 * np.cos(angle)
-            y = 150 + 100 * np.sin(angle)
-            self.flow.detector.detect_all.return_value = [
-                dict(color_id=4, cy=y, box=(x, y, x + 5, y + 5))]
-            self.flow.step_frame(self.frame)
-        centers = self.observations()[1::2]
-        self.assertEqual(centers[-1][2:6], (0x61, 0, 170, 150))
-
-    def test_alignment_reads_maxsize_from_runtime_config(self):
-        with TemporaryDirectory() as temp:
-            path = Path(temp) / 'agv_runtime.yaml'
-            path.write_text('turntable_vision:\n  MAXSIZE: 8.5\n', encoding='utf-8')
-            with patch('agv_vision.runtime_config.find_runtime_config_path', return_value=path):
-                flow = turntable.MergeTurntableLoop(self.flow.args, protocol=Mock(),
-                                                    detector=self.flow.detector)
-                self.addCleanup(flow.close)
-        self.assertEqual(flow.max_size_mm, 8.5)
-
-    def test_alignment_rejects_a_nearly_collinear_triplet(self):
-        points = [(12., -50., 200.), (32., -50., 200.), (52., -49.9, 200.)]
-        self.assertIsNone(self.flow._alignment_center(points))
+    def test_missing_after_fast_motion_never_extrapolates_even_with_old_options(self):
+        args = turntable.parse_args(['--seq', '421+123', '--smooth-alpha', '0.4',
+                                     '--stable-frames', '3', '--no-ros'])
+        flow = turntable.MergeTurntableLoop(args, protocol=self.protocol, detector=self.flow.detector)
+        self.addCleanup(flow.close)
+        flow.detector.detect_all.side_effect = [
+            self.materials_around(x, 130)[:1] for x in (60, 70, 80, 90, 100, 90)
+        ] + [[]]
+        with patch.object(turntable.time, 'monotonic', return_value=1.) as clock:
+            for _ in range(7):
+                flow.step_frame(self.frame)
+                clock.return_value += .04
+        self.assertEqual([o[4] for o in self.observations()], [0, 80, 90, 100, 110, 100, 0])
+        self.assertEqual(self.observations()[-1][1:8], (1, 0x10, 1, 0, 0, 0, 1))
+        self.assertIsNone(flow.last_mm)
 
     def test_duplicate_burst_and_debounce_cannot_complete_next_color(self):
         self.arm_current_target()

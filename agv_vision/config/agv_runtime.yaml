@@ -62,7 +62,6 @@ ring_place_grab:
   DEADZONE: [10.0, 10.0]             # 2 号参考目标对中死区全宽、全高 (每轴 ±5 px)
 
 turntable_vision:
-  MAXSIZE: 3.0                            # 三块同框时，连续稳定帧的圆心间最大 XY 距离 (mm)
   roi: [0, 0, 1920, 1080]                # 转盘 YOLO ROI [x, y, w, h]，像素基准见 camera.roi_reference_res
 
 detection_filter:

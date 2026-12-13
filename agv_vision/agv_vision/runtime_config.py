@@ -49,7 +49,6 @@ _FALLBACK_CONFIG = {
         'DEADZONE': [10.0, 10.0],
     },
     'turntable_vision': {
-        'MAXSIZE': 3.0,
         'roi': [0, 0, 640, 480],
     },
     'detection_filter': {

@@ -30,7 +30,7 @@
 | [light_ring_digit_reader.py](light_ring_digit_reader.py) | 加载数字 ONNX 分类器，校验模型哈希，处理整环和笔画双视图输入。 |
 | [async_ring_identifier.py](async_ring_identifier.py) | 后台执行环号识别，保留最新待处理任务，避免阻塞圆心定位。 |
 | [ring_identity_cache.py](ring_identity_cache.py) | 管理数字确认、改号证据、身份有效期和可见环结果，不为缺失环生成坐标。 |
-| [ring_process_task.py](ring_process_task.py) | 当前粗加工模块：数字身份缓存放置、2 号环物块对中、按任务颜色抓回。 |
+| [tasks/ring_place_grab.py](tasks/ring_place_grab.py) | 当前粗加工模块：数字身份缓存放置、2 号环对中、按任务颜色抓回。 |
 | [ring_shift_controller.py](ring_shift_controller.py) | 根据现场位移配置及请求终态管理环间粗移，并控制何时允许视觉坐标。 |
 | [ring_shift_protocol.py](ring_shift_protocol.py) | 0x23 粗移请求、0x24 状态编码解析、请求号关联及串口桥适配。 |
 | [ring_view_search.py](ring_view_search.py) | 兼容导入层，将旧 RingViewSearch 名称映射到 RingShiftController。 |
@@ -49,7 +49,7 @@
 camera_node → /camera/image_raw → task_manager_node_manual
                                       ├── qr_detector / task_code
                                       ├── tasks.turntable_grab
-                                      ├── ring_process_task → tasks.ring_place_grab
+                                      ├── tasks.ring_place_grab
                                       ├── tasks.ring_place
                                       └── tasks.stack_place
                                                 ↓

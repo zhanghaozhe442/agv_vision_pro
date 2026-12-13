@@ -291,7 +291,7 @@ class TaskManagerManualTest(unittest.TestCase):
         n._step_stage()
         self.assertIs(n._stage_preview.step_frame.call_args.args[0], n._current_frame)
 
-    def test_turntable_starts_with_current_color_and_reports_circle_on_same_image(self):
+    def test_turntable_reports_only_current_material_per_frame(self):
         n = self.node
         n._start_stage('turntable')
         self.assertEqual(n.flow.phase, n.modules[0].PHASE_CRANE)
@@ -301,10 +301,11 @@ class TaskManagerManualTest(unittest.TestCase):
                      for color, x, y in ((4, 120, 30), (5, 180, 30), (2, 150, 60))]
         n.flow.detector.detect_all = Mock(return_value=[materials[1]])
         n.flow.detector.box_width_to_mm = Mock(side_effect=lambda box, _: (box[0], box[1] - 60, 200))
+        n.pub_serial_cmd.publish.reset_mock()
         n._frame_number = 252
         n._step_stage()
-        self.assertEqual([c.args[0].data for c in n.pub_serial_cmd.publish.call_args_list[-2:]],
-                         ['VISION_OBS 252 1 1 0 1 0 0 0 1', 'VISION_OBS 252 1 6 0 0 0 0 0 1'])
+        self.assertEqual([c.args[0].data for c in n.pub_serial_cmd.publish.call_args_list],
+                         ['VISION_OBS 252 1 1 0 1 0 0 0 1'])
         n.crane_done_callback(SimpleNamespace(data=True))
         self.assertEqual(n.flow.done_count, 0)
 
@@ -316,9 +317,9 @@ class TaskManagerManualTest(unittest.TestCase):
         n._frame_number = 255
         with patch.object(n.flow.converter, 'project_target', return_value=None) as project:
             n._step_stage()
-        self.assertEqual([c.args[:2] for c in project.call_args_list], [(120, -30), (149, -30)])
+        self.assertEqual([c.args[:2] for c in project.call_args_list], [(120, -30)])
         self.assertEqual([call.args[0].data for call in n.pub_serial_cmd.publish.call_args_list],
-                         ['VISION_OBS 255 1 1 1 1 120 -30 0 1', 'VISION_OBS 255 1 6 1 0 149 -30 0 1'])
+                         ['VISION_OBS 255 1 1 1 1 120 -30 0 1'])
         n.crane_done_callback(SimpleNamespace(data=True))
         n.flow.detector.detect_all.return_value = [materials[1]]
         n._frame_number = 256

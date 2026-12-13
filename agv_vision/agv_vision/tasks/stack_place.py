@@ -215,7 +215,7 @@ class StackPlaceFlow:
                                                                key=lambda item: item[1]))
         args.order_colors = list(self.ring_colors)
         self.yaw_filter = RingYawFilter()
-        self.target_filter = DetectionFilter()
+        self.target_filter = DetectionFilter(response=1)
         self.target_prediction = TimedKalmanFilter(self.target_filter.jump_mm, 0.5)
         self.centering = RingCentering(5)
         self.step_guard = StepGuard()
@@ -414,11 +414,13 @@ class StackPlaceFlow:
         same_color = [(m, xyz) for m, xyz in candidates if m.get('color_id') == color]
         target = self._select_base_block(same_color, ring)
         now = self.clock()
+        if self.target_prediction.expired(now):
+            self.target_filter.reset()
+            self.target_prediction.reset()
         measurement = self.target_filter.update(target[1] if target is not None else None)
         xyz = None
         if measurement is not None:
-            self.target_prediction.observe(measurement, now)
-            xyz = measurement
+            xyz = self.target_prediction.observe(measurement, now)
         elif len(same_color) > 1:
             self.target_prediction.reset()
         elif target is None:

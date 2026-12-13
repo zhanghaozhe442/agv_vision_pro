@@ -9,7 +9,7 @@
 本节点复用 /camera/image_raw，需另外启动 camera_node 和 serial_bridge_node。
 画面随当前作业脚本切换，等待时显示串口/相机/到位状态；窗口也支持回车确认。
 无桌面环境时仍发布 /material_detect/processed_image。
-粗加工使用ring_process_task模块：数字缓存放置，抓回检查空环并用YOLO定位物料。
+粗加工使用 tasks.ring_place_grab 缓存数字环号，按任务颜色用 YOLO 定位抓回物料。
 关闭窗口显示: --ros-args -p show_debug:=false
 
 交互方式：
@@ -222,7 +222,7 @@ class StagePreview:
 
     TARGET_NAMES = {
         1: 'TURNTABLE MATERIAL', 2: 'GROUND RING', 3: 'GROUND MATERIAL',
-        4: 'STACK BASE', 6: 'TURNTABLE CENTER',
+        4: 'STACK BASE',
     }
 
     def __init__(self, flow, protocol):
@@ -242,14 +242,13 @@ class StagePreview:
                             scale, (0, 220, 255))
         for row, (payload, depth, reference, queued) in enumerate(observations):
             seq, job, target_type, flags, label, x, y, yaw, _ = payload
-            if target_type == 6:
-                self.flow.draw_center_fit(display, label_y=84, show_sent=False)
             name = self.TARGET_NAMES.get(target_type, f'TYPE {target_type}')
             status = 'ROS QUEUED' if queued else 'NOT QUEUED'
             text = f'{name}  job={job} label={label} seq={seq}  '
             if flags & 1:
-                color = (255, 0, 255) if target_type != 6 else (255, 230, 60)
-                text += f'FILTERED ({x}, {y}) mm  yaw={yaw / 100:.2f} deg'
+                color = (255, 0, 255)
+                mode = 'RAW' if target_type == 1 else 'FILTERED'
+                text += f'{mode} ({x}, {y}) mm  yaw={yaw / 100:.2f} deg'
                 pixel = self.flow.converter.project_target(x, y, depth, reference)
                 if pixel is not None:
                     u, v = pixel
@@ -1021,10 +1020,9 @@ class TaskManagerNodeManual(HeartbeatTaskMixin, Node):
                                     '--positions', *map(str, positions),
                                     '--grab-colors', *map(str, colors), *res_args])
             args.model, args.timeout = model, timeout
-            from agv_vision.ring_process_task import RingProcessTask
             for name, value in getattr(self, 'ring_vision_config', {}).items():
                 setattr(args, name, value)
-            self.flow = RingProcessTask(args, self.flow_log, protocol=self.protocol)
+            self.flow = proc.RingPlaceGrabTest(args, self.flow_log, protocol=self.protocol)
             self.get_logger().info('粗加工模块: 按任务顺序观测物理环，抓回按任务颜色识别')
         elif stage == 'repository':
             args = repo.parse_args(['--colors', *map(str, self.batch1_colors),

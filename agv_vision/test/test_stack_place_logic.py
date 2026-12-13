@@ -9,7 +9,7 @@ import sys
 import unittest
 
 import numpy as np
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -22,6 +22,38 @@ from agv_vision.tasks.stack_place import DryRunProtocol, StackPlaceFlow, detect_
 
 
 class StackPlaceLogicTest(unittest.TestCase):
+    def test_streamed_coordinates_match_grab_filter_through_misses_and_recovery(self):
+        from agv_vision.tasks import ring_place_grab as grab
+        flow, protocol = self.flow(confirm_frames=2)
+        flow.clock = Mock(return_value=0.)
+        args = grab.parse_args(['--res', '640', '--ring-id-mode', 'tracking'])
+        with patch.object(grab, 'create_material_detector'):
+            other = grab.RingPlaceGrabTest(args, protocol=DryRunProtocol())
+        self.addCleanup(other.close)
+        other.phase = grab.PHASE_GRAB
+        other.grab_filter.confirm_frames = 2
+        image = np.zeros((480, 640, 3), np.uint8)
+        color = other.ring_colors[other.target_ring]
+        samples = ((0., 12.), (.04, 14.), (.08, 18.), (.12, None),
+                   (.16, 24.), (.20, 26.), (.75, None), (.79, 30.), (.83, 32.))
+        with patch('agv_vision.tasks.ring_place_grab.time.monotonic') as clock:
+            for now, x in samples:
+                flow.clock.return_value = clock.return_value = now
+                candidates = [] if x is None else [
+                    (dict(color_id=1, cx=100., cy=100.), (x, -50., 375.))]
+                other.material_detector.detect_all.return_value = [] if x is None else [
+                    dict(color_id=color, conf=.99, box=(80, 80, 120, 120))]
+                other.material_detector.box_width_to_mm.return_value = (
+                    x, -50., 375.) if x is not None else None
+                flow.step(candidates)
+                other.step_grab(image)
+                actual = self.payload(self.frames(protocol, visible_only=False)[-1])
+                if other.last_mm is None:
+                    self.assertFalse(actual[2] & 1, now)
+                else:
+                    self.assertTrue(actual[2] & 1, now)
+                    self.assertEqual(actual[4:6], tuple(map(round, other.last_mm)), now)
+
     def args(self, slots=(4, 1, 3), extra=()):
         return parse_args([
             '--dry-run', '--first-round-colors', '1', '3', '4',
@@ -536,15 +568,15 @@ class StackPlaceLogicTest(unittest.TestCase):
             flow.step(self.candidate(), {'ring_count': 3, 'yaw_angle': 1.25})
         self.assertEqual(flow.phase, 'WAIT_DONE')
         for value in range(4):
-            flow.clock.return_value = value + 1.
+            flow.clock.return_value = (value + 1) * .04
             flow.step([(dict(color_id=1, cx=100., cy=100.),
                         (20. + value, -40. + value, 375.))],
                       {'ring_count': 2, 'yaw_angle': 3.75})
         frames = self.frames(protocol)
         self.assertEqual(len(frames), 7)
         self.assertEqual(self.payload(frames[-1])[1:4], (1, 0x41, 2))
-        self.assertTrue(12 < self.payload(frames[-1])[4] < 23)
-        self.assertTrue(-50 < self.payload(frames[-1])[5] < -37)
+        self.assertLessEqual(abs(self.payload(frames[-1])[4] - 23), 2)
+        self.assertLessEqual(abs(self.payload(frames[-1])[5] + 37), 2)
         self.assertTrue(125 < self.payload(frames[3])[6] < 375)
         self.assertEqual(flow.sent_at, 0.)
         protocol.disconnect = Mock()

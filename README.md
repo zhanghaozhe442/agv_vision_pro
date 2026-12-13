@@ -58,14 +58,14 @@ src/
 
 ## 原料站 `0x35` 坐标与 STM32 对接
 
-视觉以相机内参主点为原点，把去畸变后的图像偏移换算成毫米。原料物块（`type=1`）和转盘圆心（`type=6`）使用同一坐标系。ROS 转发和串口打包按 X、Y 顺序写入载荷的第 4–5、6–7 字节（从 0 计）。[视觉坐标换算](agv_vision/agv_vision/coord_converter.py#L234) · [串口字段定义](指令集.md#L31)
+视觉以相机内参主点为原点，把去畸变后的图像偏移换算成毫米。原料站每帧只发当前物块（`type=1`），确认后直发当帧实测值，漏检标记不可见，不滤波、不预测、不发送圆心。ROS 转发和串口打包按 X、Y 顺序写入载荷的第 4–5、6–7 字节（从 0 计）。[视觉坐标换算](agv_vision/agv_vision/coord_converter.py#L234) · [串口字段定义](指令集.md#L31)
 
 | 环节 | 载荷 X | 载荷 Y |
 | --- | --- | --- |
 | 视觉计算与发送 | 图像 U 方向，向右为正 | 图像 V 方向，向下为正 |
 | 当前核对的 STM32 源码 | 图像 V 方向，向下为正 | 图像 U 方向，向右为正 |
 
-两端当前的轴定义不同。比如物块或圆心在主点右侧 30 mm、下方 80 mm，视觉发送 `X=30, Y=80`，上述 STM32 源码会按下方 30 mm、右侧 80 mm 使用。该结论来自对 STM32 工程 `USER/eye_link.c` 的解包和 `USER/eye_station.c` 的控制计算的核对，板上实际烧录版本尚未确认。
+两端当前的轴定义不同。比如物块在主点右侧 30 mm、下方 80 mm，视觉发送 `X=30, Y=80`，上述 STM32 源码会按下方 30 mm、右侧 80 mm 使用。该结论来自对 STM32 工程 `USER/eye_link.c` 的解包和 `USER/eye_station.c` 的控制计算的核对，板上实际烧录版本尚未确认。
 
 ## 构建
 
@@ -96,7 +96,7 @@ ros2 launch agv_vision vision_manual.launch.py \
   tested_model_path:=/实际模型/best.engine
 ```
 
-手动任务启动文件默认同时启动浏览器预览，地址为 `http://设备IP:8080`。作业画面以十字标出当前 `0x35` 观测的滤波目标，也可切换查看原始画面。可设置 `enable_web_preview:=false` 关闭网页预览。
+手动任务启动文件默认同时启动浏览器预览，地址为 `http://设备IP:8080`。作业画面以十字标出当前 `0x35` 观测的目标，也可切换查看原始画面。可设置 `enable_web_preview:=false` 关闭网页预览。
 
 串口已连接时，独立任务和主状态机都支持按 `c` 或空格[手动推进当前作业](agv_vision/agv_vision/tasks/README.md#手动推进)。主状态机也可用下面的命令推进一件。完成本站最后一步后，主状态机会按配置进入下一段导航。
 
@@ -177,8 +177,7 @@ rviz2 -d "$(ros2 pkg prefix --share ls01b_v2)/rviz/ls01b_front.rviz"
 | 模块 | 路径 | 单独调试示例 |
 | --- | --- | --- |
 | 转盘抓取 | [agv_vision/agv_vision/tasks/turntable_grab.py](agv_vision/agv_vision/tasks/turntable_grab.py) | `python3 -m agv_vision.tasks.turntable_grab 2 --task 412+321+214+312 --batch 1` |
-| 粗加工放置与抓回 | [agv_vision/agv_vision/tasks/ring_place_grab.py](agv_vision/agv_vision/tasks/ring_place_grab.py) | `python3 -m agv_vision.tasks.ring_place_grab --camera 2` |
-| 粗加工（数字缓存 + YOLO） | [agv_vision/agv_vision/ring_process_task.py](agv_vision/agv_vision/ring_process_task.py) | `ros2 run agv_vision ring_process_cached_test --camera 2` |
+| 粗加工放置与抓回（数字缓存 + YOLO） | [agv_vision/agv_vision/tasks/ring_place_grab.py](agv_vision/agv_vision/tasks/ring_place_grab.py) | `python3 -m agv_vision.tasks.ring_place_grab --camera 2` |
 | 码垛放置 | [agv_vision/agv_vision/tasks/stack_place.py](agv_vision/agv_vision/tasks/stack_place.py) | `python3 -m agv_vision.tasks.stack_place --camera 2` |
 | 暂存区单环放置 | [agv_vision/agv_vision/tasks/ring_place.py](agv_vision/agv_vision/tasks/ring_place.py) | `python3 -m agv_vision.tasks.ring_place --camera 2` |
 | 通用相机工具 | [agv_vision/agv_vision/tasks/camera_utils.py](agv_vision/agv_vision/tasks/camera_utils.py) | 供上述模块复用 |

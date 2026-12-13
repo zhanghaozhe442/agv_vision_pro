@@ -45,7 +45,7 @@ setup(
             'obstacle_map_node = agv_vision.obstacle_map_node:main',
             'serial_bridge_node = agv_vision.serial_bridge_node:main',
             'task_manager_node_manual = agv_vision.task_manager_node_manual:main',
-            'ring_process_cached_test = agv_vision.ring_process_task:main',
+            'ring_process_cached_test = agv_vision.tasks.ring_place_grab:cached_main',
             'web_preview = agv_vision.web_preview:main',
             'stm32_debug = agv_vision.stm32_debug:main',
             'hsv_tuner = agv_vision.hsv_tuner:main',

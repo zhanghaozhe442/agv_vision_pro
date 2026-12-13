@@ -20,7 +20,7 @@ from agv_vision.ring_shift_protocol import (encode_ring_shift, decode_ring_shift
 from agv_vision.ring_shift_controller import RingShiftController
 from agv_vision.serial_protocol import STM32Protocol
 from agv_vision.serial_bridge_node import SerialBridgeNode
-from agv_vision.ring_process_task import RingProcessTask, legacy
+from agv_vision.tasks import ring_place_grab as legacy
 
 
 def protocol():
@@ -350,7 +350,7 @@ class IntegrationTests(unittest.TestCase):
         else:
             args=legacy.parse_args(['--colors','4','1','2','--positions','2','3','1',
                                     '--grab-colors','4','1','2','--dz-frames','5'])
-            cls=RingProcessTask if kind=='process' else legacy.RingPlaceGrabTest
+            cls=legacy.RingPlaceGrabTest
             with patch.object(legacy,'YoloDetector'),patch.object(legacy,'open_camera',side_effect=AssertionError):
                 flow=cls(args,protocol=p)
         flow.view_search=RingShiftController(zone=4 if kind=='storage' else 3,
@@ -687,7 +687,7 @@ class IntegrationTests(unittest.TestCase):
         p=protocol()
         args=legacy.parse_args(['--colors','4','1','2','--positions','3','2','1','--grab-colors','4','1','2'])
         with patch.object(legacy,'YoloDetector'),patch.object(legacy,'open_camera',side_effect=AssertionError):
-            flow=RingProcessTask(args,protocol=p)
+            flow=legacy.RingPlaceGrabTest(args,protocol=p)
         try:
             flow._in_deadzone_px=Mock(return_value=False)
             flow.step_place({}, {3:(12.,-50.)})

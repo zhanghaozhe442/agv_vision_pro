@@ -1,12 +1,12 @@
 #!/usr/bin/env python3
 """
-转盘顺序抓取，使用 0x35 发送物料与转盘圆心观测。
+转盘顺序抓取，使用 0x35 发送当前目标物料观测。
 
 物块识别: YOLO，NX 默认近距 v2 TensorRT 引擎
 
 YOLO 只处理固定 ROI 区域，微调目标由检测到的物块中心计算。
 
-首件同时报告物块和圆心。三料同框时用外接圆，部分可见时用供料轨迹拟合。
+目标确认后直接报告当前帧实测坐标，漏检时标记不可见。
 按任务色顺序装入车槽 1/2/3，每件等待 0x43。
 
 用法:
@@ -21,13 +21,9 @@ YOLO 只处理固定 ROI 区域，微调目标由检测到的物块中心计算�
   --iou 0.45         YOLO NMS IoU 阈值
   --min-area N       物块检测框等效面积过滤 (默认: 320=200, 640=800)
   --task CODE        四组任务码，按 --batch 选择颜色顺序
-  --stable-frames 3  圆心需要连续稳定的帧数
-  --smooth-alpha 0.4 Kalman 响应系数 (1.0=坐标直通)
   --ros / --no-ros   启用/禁用ROS2串口收发记录话题
 
-画面标注 (抓取阶段, 滤波开启时):
-  洋红十字 = 滤波后坐标 (= 实际发送值)   黄点 = 检测框原始坐标
-  黄箭头   = 两者偏差, 越长说明滤波滞后越大
+洋红十字标出当前帧确认的物块坐标。
 
 按键:
   r 重置本轮   1-6 选择单色模式的目标色
@@ -37,7 +33,6 @@ YOLO 只处理固定 ROI 区域，微调目标由检测到的物块中心计算�
 """
 
 import argparse
-from collections import deque
 import math
 import os
 from pathlib import Path
@@ -50,7 +45,6 @@ if __package__ in (None, ''):
     sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
 import cv2
-import numpy as np
 
 from agv_vision.paths import package_share, yolo_model_path
 PROJECT_DIR = str(package_share())
@@ -70,7 +64,6 @@ from agv_vision.tasks.camera_utils import (
     set_camera_resolution,
     list_video_indices,
 )
-from agv_vision.tasks.target_prediction import TimedKalmanFilter
 from agv_vision.tasks.web_view import (
     PREVIEW_WIDTH, TerminalKeyboard, WebViewer, display_available,
     open_preview_window, save_raw_snapshot,
@@ -84,13 +77,6 @@ COLOR_BGR = {
     5: (50, 50, 50),
     6: (255, 200, 0),
 }
-
-# 赛题规定三个供料点沿 Φ200 mm 的圆均布。
-FEED_RADIUS_MM = 100.0
-
-CIRCLE_PREVIEW_ANGLES = np.linspace(0.0, 2.0 * np.pi, 64, endpoint=False)
-CIRCLE_PREVIEW_POINTS = np.column_stack(
-    (np.cos(CIRCLE_PREVIEW_ANGLES), np.sin(CIRCLE_PREVIEW_ANGLES)))
 
 # 0x42 SELECT_RING 已停用；保留常量仅为方便恢复。
 SELECT_RING_REPEAT = 10
@@ -107,9 +93,6 @@ RX_LABELS = {
 }
 
 SERIAL_RESCAN_INTERVAL = 2.0  # 串口未连接时自动重连的扫描间隔 (秒)
-# 匀速模型只用于转盘圆弧的很短一段，先累计两个实测时间间隔。
-TURNTABLE_PREDICTION_SEC = 0.12
-TURNTABLE_PREDICTION_SAMPLES = 3
 PREVIEW_TITLE = 'Merge Turntable Loop: TUNE -> GRAB'
 
 # 阶段名
@@ -159,12 +142,11 @@ def parse_args(argv):
                    help='四组比赛任务码；两组只用于独立调试的颜色+车槽映射')
     p.add_argument('--batch', type=int, choices=(1, 2), default=1,
                    help='四组任务码选择批次；车槽按该批颜色顺序编号1/2/3')
-    p.add_argument('--stable-frames', '--dz-frames', type=int, default=3,
-                   help='圆心需要连续稳定的帧数 (默认3)')
+    # 仅兼容旧命令，原料站始终直通实测坐标。
+    p.add_argument('--stable-frames', '--dz-frames', type=int, help=argparse.SUPPRESS)
+    p.add_argument('--smooth-alpha', type=float, help=argparse.SUPPRESS)
     p.add_argument('--target-xy', type=float, nargs=2, help=argparse.SUPPRESS)
     p.add_argument('--deadzone', type=float, help=argparse.SUPPRESS)
-    p.add_argument('--smooth-alpha', type=float, default=0.4,
-                   help='Kalman 响应系数 (0~1，越大越灵敏，1.0=坐标直通，默认0.4)')
     # 兼容旧启动命令。
     p.add_argument('--force-settle', type=float, help=argparse.SUPPRESS)
     p.add_argument('--ros', action='store_true',
@@ -218,7 +200,6 @@ def parse_args(argv):
         if args.task_map and args.task_map != expected:
             p.error('车槽须按抓取顺序填写 1/2/3，例如 421+123')
         args.task_map = expected
-    args.smooth_alpha = check_smooth_alpha(args.smooth_alpha)
     return args
 
 
@@ -256,18 +237,6 @@ def parse_order(order_str):
     print(f'✅ 自动抓取顺序: '
           f'{" -> ".join(f"{COLOR_NAMES[c]}({c})" for c in colors)}')
     return colors
-
-
-def check_smooth_alpha(alpha):
-    """校验 --smooth-alpha, 非法值回退为默认 0.4"""
-    if not 0.0 < alpha <= 1.0:
-        print(f'⚠️  无效平滑系数 {alpha} (需 0<alpha<=1), 使用 0.4')
-        return 0.4
-    if alpha >= 1.0:
-        print('ℹ️  Kalman 响应系数=1.0，坐标直通，检测仍需消抖')
-    else:
-        print(f'✅ Kalman 坐标滤波响应系数: {alpha}')
-    return alpha
 
 
 def parse_task(task_str, batch=1):
@@ -390,13 +359,7 @@ class MergeTurntableLoop:
         if protocol is None and not self.seq_mode and not args.manual_step:
             raise ValueError('独立运行请指定 --task、--seq 或 --order')
 
-        self.stable_frames_required = max(1, args.stable_frames)
         turntable_cfg = get_section('turntable_vision')
-        self.max_size_mm = turntable_cfg['MAXSIZE']
-        if (type(self.max_size_mm) not in (int, float)
-                or not math.isfinite(self.max_size_mm) or self.max_size_mm < 0):
-            raise ValueError('turntable_vision.MAXSIZE 必须是非负有限数值 (mm)')
-
         # 摄像头 + 分辨率
         # 集成模式接收 ROS 图像和共享协议；独立测试仍自行打开相机。
         if protocol is not None:
@@ -532,22 +495,10 @@ class MergeTurntableLoop:
                                   else self.target_color)
         self._last_serial_scan = 0.0
         self._materials = []
-        self._raw_xyz = None
-        self._material_filter = DetectionFilter(moving=True, response=args.smooth_alpha)
-        self._material_prediction = TimedKalmanFilter(
-            self._material_filter.jump_mm, TURNTABLE_PREDICTION_SEC,
-            min_samples=TURNTABLE_PREDICTION_SAMPLES)
-        self._using_prediction = False
-        self._arc_samples = deque(maxlen=180)
+        # 只确认新目标和位置突变，response=1 不创建 Kalman。
+        self._confirmation = DetectionFilter(response=1)
         self._mcu_state = None
         self._state_since_ns = time.monotonic_ns()
-        self._center_visible = False
-        self._center_preview = None
-        self._center_filter = DetectionFilter()
-        self._center_filter.confirm_frames = max(self._center_filter.confirm_frames,
-                                                 self.stable_frames_required)
-        self._center_filter.jump_mm = self.max_size_mm
-        self._xyz_smooth = None
         self._last_crane_rx_t = float('-inf')     # 上次接受 0x43 的时刻 (重复帧抑制)
 
         self.ros_pub = ros_pub
@@ -566,8 +517,6 @@ class MergeTurntableLoop:
                 if state.rx_time_ns <= self._state_since_ns:
                     return
                 self._state_since_ns = state.rx_time_ns
-            if state.case != 1:
-                self._arc_samples.clear()
             self._mcu_state = state
 
     def step_frame(self, frame, frame_seq=None):
@@ -578,7 +527,6 @@ class MergeTurntableLoop:
             if self.stm32.is_crane_done:
                 self._on_crane_done_rx()
             self._materials = []
-            self._center_preview = None
             self.stm32.begin_vision_frame((self.width, self.height), frame_seq)
             if self.phase == PHASE_CRANE:
                 self.step_crane(frame)
@@ -615,8 +563,6 @@ class MergeTurntableLoop:
     def _auto_reconnect_serial(self):
         if self.manual_step or self.stm32.is_connected:
             return
-        with self._state_lock:
-            self._material_prediction.reset()
         now = time.time()
         if now - self._last_serial_scan < SERIAL_RESCAN_INTERVAL:
             return
@@ -655,11 +601,10 @@ class MergeTurntableLoop:
 
     # ---------------- 发送 ----------------
 
-    def _reset_smooth(self):
-        self._material_filter.reset()
-        self._material_prediction.reset()
-        self._xyz_smooth = None
-        self._using_prediction = False
+    def _reset_target(self):
+        self._confirmation.reset()
+        self.last_mm = None
+        self.last_dist = 0.0
 
     def _mm_to_pixel(self, x, y, z):
         return self.converter.project_target(x, y, z)
@@ -691,7 +636,7 @@ class MergeTurntableLoop:
         xyz = self.detector.box_width_to_mm(mat['box'], self.converter)
         if xyz is None or not all(math.isfinite(value) for value in xyz) or xyz[2] <= 0:
             return None
-        # 物块与转盘圆心沿用相机坐标，X 向右、Y 向下。
+        # 物块沿用相机坐标，X 向右、Y 向下。
         return xyz
 
     def _pick_bottom_from(self, mats):
@@ -713,52 +658,13 @@ class MergeTurntableLoop:
                 best_v = v
         return best, best_xyz
 
-    @staticmethod
-    def _alignment_center(points):
-        if len(points) != 3:
-            return None
-        x, y, z = points[0]
-        ax, ay, az = points[1]
-        bx, by, bz = points[2]
-        ax, ay = ax - x, ay - y
-        bx, by = bx - x, by - y
-        a_sq, b_sq = ax * ax + ay * ay, bx * bx + by * by
-        cross = ax * by - ay * bx
-        # 近共线的三点会产生远离物块、对噪声极敏感的外接圆圆心。
-        if abs(cross) <= 0.01 * max(a_sq, b_sq, (ax - bx) ** 2 + (ay - by) ** 2):
-            return None
-        return (x + (a_sq * by - b_sq * ay) / (2 * cross),
-                y + (ax * b_sq - bx * a_sq) / (2 * cross),
-                (z + az + bz) / 3)
-
     def _stream_target(self, frame):
         color = self._cur_target_color
         self._materials = self.detector.detect_all(frame)
         mats = [m for m in self._materials if m['color_id'] == color]
-        best, self._raw_xyz = self._pick_bottom_from(mats)
-        self._xyz_smooth = self._material_filter.update(self._raw_xyz)
+        best, measured = self._pick_bottom_from(mats)
+        self.last_mm = self._confirmation.update(measured)
         box = (best or (mats[0] if mats else {})).get('box')
-        self._using_prediction = False
-        if self.args.smooth_alpha < 1 and (self.stm32.is_connected or self.manual_step):
-            now = time.monotonic()
-            if not mats and (self._awaiting_grab_feedback or self.manual_step):
-                predicted = self._material_prediction.predict(now)
-                if (predicted is not None and all(math.isfinite(v) for v in predicted)
-                        and predicted[2] > 0 and all(-32768 <= v <= 32767 for v in predicted[:2])):
-                    self._xyz_smooth = predicted
-                    self._using_prediction = True
-            elif len(mats) == 1 and self._xyz_smooth is not None:
-                left, top, width, height = self.detect_roi
-                x1, y1, x2, y2 = box
-                if left < x1 < x2 < left + width - 1 and top < y1 < y2 < top + height - 1:
-                    self._material_prediction.observe(self._raw_xyz, now)
-                else:
-                    self._material_prediction.reset()
-            else:
-                self._material_prediction.reset()
-        else:
-            self._material_prediction.reset()
-        self.last_mm = self._xyz_smooth
         self.last_dist = math.hypot(*self.last_mm[:2]) if self.last_mm is not None else 0.0
         job = self.done_count + 1
         slot = self.color_to_ring.get(color, job)
@@ -768,103 +674,14 @@ class MergeTurntableLoop:
                                   depth_mm=self.last_mm[2] if self.last_mm is not None else None)
         if sent and xy is not None:
             self.send_count += 1
-            if not self._using_prediction:
-                self._awaiting_grab_feedback = True
-        if not sent and not self.manual_step:
-            self._material_prediction.reset()
-        source = ' predict' if self._using_prediction else ''
-        self._pub_tx('VISION_OBS(0x35)', f'job={job} slot={slot} color={color} xy={xy}{source}', sent)
-
-        if job == 1:
-            fit = self._turntable_center()
-            center_xyz = fit[0] if fit is not None else None
-            center = self._center_filter.update(center_xyz[:2] if center_xyz is not None else None)
-            self._center_visible = center is not None
-            depth = center_xyz[2] if center is not None else None
-            center_sent = self.stm32.observe(1, job, 6, 0, xy=center, depth_mm=depth)
-            if fit is not None:
-                sent_xy = (tuple(max(-32768, min(32767, round(value))) for value in center)
-                           if center is not None and center_sent else None)
-                self._center_preview = (*fit, sent_xy)
-            self._pub_tx('VISION_OBS(0x35)', f'job={job} type=6 label=0 xy={center}', center_sent)
+            self._awaiting_grab_feedback = True
+        self._pub_tx('VISION_OBS(0x35)', f'job={job} slot={slot} color={color} xy={xy}', sent)
         return self.last_mm
-
-    def _turntable_center(self):
-        """返回毫米圆心、毫米半径，以及三点拟合用到的像素与角度。"""
-        by_color = {}
-        for mat in self._materials:
-            color = mat['color_id']
-            if not self.seq_mode or color in self.order:
-                by_color.setdefault(color, []).append(mat)
-        points = []
-        points_px = []
-        for materials in by_color.values():
-            if len(materials) == 1:
-                material = materials[0]
-                xyz = self._mat_xyz(material)
-                if xyz is not None:
-                    points.append(xyz)
-                    x1, y1, x2, y2 = material['box']
-                    u = round(material.get('cx', (x1 + x2) / 2))
-                    v = round(material.get('cy', (y1 + y2) / 2))
-                    points_px.append((u, v))
-        if len(points) == 3:
-            self._arc_samples.clear()
-            # 等高物料共用一个深度，避免不同框宽把三个检测中心分别缩放。
-            depth = float(np.median([point[2] for point in points]))
-            camera = self.converter
-            plane = []
-            for pixel in points_px:
-                u, v = camera.undistort_point(*pixel)
-                x, y = camera.pixel_offset_to_mm(u - camera.cx, v - camera.cy, depth)
-                plane.append((x, y, depth))
-            center = self._alignment_center(plane)
-            if center is None:
-                return None
-            radius = math.dist(center[:2], plane[0][:2])
-            angles = [math.atan2(y - center[1], x - center[0]) for x, y, _ in plane]
-            return center, radius, (points_px, angles)
-        if self._mcu_state is not None and self._mcu_state.case != 1:
-            return None
-        if not points or len(points) > 2:
-            return None
-
-        # 观察位固定时，同一供料圆上的运动轨迹可补足缺失的物料。
-        now = time.monotonic()
-        while self._arc_samples and now - self._arc_samples[0][0] > 3.0:
-            self._arc_samples.popleft()
-        for point in points:
-            self._arc_samples.append((now, point))
-        if len(self._arc_samples) < 6:
-            return None
-        samples = np.array([point for _, point in self._arc_samples])
-        xy = samples[:, :2]
-        # 静止点、短弧和两个固定点不能唯一确定可靠的圆心。
-        if np.ptp(samples[:, 2]) > 0.10 * np.median(samples[:, 2]):
-            return None
-        mean = xy.mean(axis=0)
-        offsets = xy - mean
-        if np.max(np.linalg.norm(offsets, axis=1)) < FEED_RADIUS_MM / 2:
-            return None
-        rhs = np.sum(offsets ** 2, axis=1)
-        delta, _, rank, singular = np.linalg.lstsq(
-            2 * offsets, rhs - rhs.mean(), rcond=None)
-        if rank < 2 or singular[1] < 0.1 * singular[0]:
-            return None
-        center = mean + delta
-        radii = np.linalg.norm(xy - center, axis=1)
-        radius = float(np.mean(radii))
-        if (abs(radius - FEED_RADIUS_MM) > 0.1 * FEED_RADIUS_MM
-                or np.std(radii) > self.max_size_mm):
-            return None
-        xyz = float(center[0]), float(center[1]), float(np.median(samples[:, 2]))
-        return xyz, radius, None
 
     def _start_color_grab(self):
         self._awaiting_grab_feedback = False
         self.stm32.is_crane_done = False
-        self._reset_smooth()
-        self._raw_xyz = None
+        self._reset_target()
         self.phase = PHASE_CRANE
         color = self._cur_target_color
         self._stream_reason = (f'waiting for {COLOR_NAMES[color]}({color}) '
@@ -877,10 +694,6 @@ class MergeTurntableLoop:
         label = f'{COLOR_NAMES[color]}({color}) [{self.done_count + 1}/{self.total_count}]'
         detail = ('waiting crane_done (0x43)' if self._awaiting_grab_feedback
                   else 'waiting for visible target and successful send')
-        if self.done_count == 0 and not self._center_visible:
-            detail += ' / waiting for turntable center'
-        if self._using_prediction:
-            detail += ' predict'
         self._stream_reason = f'{label}: {detail}'
 
     def _on_crane_done(self):
@@ -897,14 +710,9 @@ class MergeTurntableLoop:
             print(f'🤏 抓取完成 #{self.grab_count}: '
                   f'{COLOR_NAMES.get(grabbed, "?")}({grabbed})')
 
-            self._reset_smooth()
-            self._center_filter.reset()
-            self._center_preview = None
-            self._arc_samples.clear()
-            self._raw_xyz = None
-
             self.done_count += 1
             if self.done_count >= self.total_count:
+                self._reset_target()
                 self.phase = PHASE_DONE
                 self._stream_reason = (
                     f'all {self.total_count} objects done')
@@ -922,116 +730,6 @@ class MergeTurntableLoop:
             print(f'➡️  第 {self.done_count + 1}/{self.total_count} 个: '
                   f'开始跟踪目标 {nxt}')
 
-    def _draw_smooth_overlay(self, display):
-        """绘制 0x35 坐标可视化
-
-        有平滑值时:
-          洋红十字 = 平滑后坐标反投影 (= 实际发给下位机的点)
-          黄点     = 当前检测框中心的原始坐标投影
-          黄箭头   = 两者偏差, 越长说明滤波滞后越大
-        """
-        SMOOTH_BGR = (255, 0, 255)      # 洋红: 滤波后 (发送值)
-        RAW_BGR = (0, 255, 255)         # 黄: 原始 (检测值)
-
-        xyz_smooth = self._xyz_smooth
-        if xyz_smooth is None:
-            return
-
-        sx, sy, sz = xyz_smooth
-        s_pt = self._mm_to_pixel(sx, sy, sz)
-        if s_pt is None:
-            return
-
-        # 原始值 = 本帧同色检测框中心换算的 (x,y,z)
-        raw_xyz = self._raw_xyz
-
-        # 原始点 + 偏差箭头
-        if raw_xyz is not None:
-            r_pt = self._mm_to_pixel(*raw_xyz)
-            if r_pt is not None:
-                cv2.circle(display, r_pt, 3, RAW_BGR, -1)
-                cv2.arrowedLine(display, r_pt, s_pt, RAW_BGR, 1,
-                                cv2.LINE_AA, tipLength=0.3)
-                dev = ((sx - raw_xyz[0]) ** 2
-                       + (sy - raw_xyz[1]) ** 2) ** 0.5
-            else:
-                dev = None
-        else:
-            dev = None
-
-        # 平滑点十字
-        cv2.drawMarker(display, s_pt, SMOOTH_BGR, cv2.MARKER_CROSS, 16, 2)
-
-        # 数值面板 (描边 + 着色, 保证浅色背景下可读)
-        cname = COLOR_NAMES.get(self._cur_target_color, '?')
-        lines = [
-            f'KALMAN({cname}) ({sx:.0f},{sy:.0f},{sz:.0f})mm '
-            f'alpha={self.args.smooth_alpha:.2f}',
-        ]
-        if raw_xyz is not None:
-            lines.append(f'RAW   ({raw_xyz[0]:.0f},{raw_xyz[1]:.0f},'
-                         f'{raw_xyz[2]:.0f})mm')
-        if dev is not None:
-            lines.append(f'dev {dev:.1f}mm (滤波滞后)')
-
-        y0 = 92
-        for i, line in enumerate(lines):
-            y = y0 + i * 20
-            cv2.putText(display, line, (10, y),
-                        cv2.FONT_HERSHEY_SIMPLEX, 0.42, (0, 0, 0), 3)
-            cv2.putText(display, line, (10, y),
-                        cv2.FONT_HERSHEY_SIMPLEX, 0.42, SMOOTH_BGR, 1)
-
-    def draw_center_fit(self, display, *, label_y=24, show_sent=True):
-        """投影发送算法使用的拟合圆，并标出滤波后的发送值。"""
-        fit = self._center_preview
-        if fit is None:
-            return
-        center_mm, radius_mm, anchors, sent_xy = fit
-        fit_color = (0, 165, 255)
-        sent_color = (255, 230, 60)
-        x, y, z = center_mm
-        curve_xy = (x, y) + radius_mm * CIRCLE_PREVIEW_POINTS
-        curve_xyz = np.column_stack((np.vstack((curve_xy, (x, y))),
-                                     np.full(len(curve_xy) + 1, z)))
-        projected, _ = cv2.projectPoints(curve_xyz, np.zeros(3), np.zeros(3),
-                                          self.converter.K, self.converter.dist_coeffs)
-        pixels = projected.reshape(-1, 2)
-        curve, center_px = pixels[:-1], pixels[-1]
-        name = 'ARC FIT'
-        if anchors is not None:
-            points_px, angles = anchors
-            # 在盘面角度排序，并保留三个原始像素作为顶点。
-            order = np.argsort(np.concatenate((CIRCLE_PREVIEW_ANGLES, np.mod(angles, 2 * np.pi))))
-            curve = np.vstack((curve, points_px))[order]
-            name = 'CIRCLE FIT'
-        self._draw_fit_curve(display, curve, center_px, fit_color)
-        lines = [(f'{name} ({x:.1f}, {y:.1f}) mm  R={radius_mm:.1f} mm', fit_color)]
-
-        if show_sent and sent_xy is not None:
-            sent_px = self._mm_to_pixel(*sent_xy, center_mm[2])
-            if sent_px is not None and (0 <= sent_px[0] < display.shape[1]
-                                        and 0 <= sent_px[1] < display.shape[0]):
-                cv2.drawMarker(display, sent_px, sent_color, cv2.MARKER_CROSS, 14, 2, cv2.LINE_AA)
-            lines.append((f'0x35 CENTER ({sent_xy[0]}, {sent_xy[1]}) mm', sent_color))
-        for row, (text, color) in enumerate(lines):
-            origin = (10, label_y + row * 20)
-            cv2.putText(display, text, origin, cv2.FONT_HERSHEY_SIMPLEX,
-                        0.48, (0, 0, 0), 3, cv2.LINE_AA)
-            cv2.putText(display, text, origin, cv2.FONT_HERSHEY_SIMPLEX,
-                        0.48, color, 1, cv2.LINE_AA)
-
-    @staticmethod
-    def _draw_fit_curve(display, curve, center_px, color):
-        if not np.isfinite(curve).all():
-            return
-        pixels = np.rint(curve.clip(-(1 << 20), 1 << 20)).astype(np.int32)
-        cv2.polylines(display, [pixels], True, color, 2, cv2.LINE_AA)
-        if center_px is not None and (0 <= center_px[0] < display.shape[1]
-                                      and 0 <= center_px[1] < display.shape[0]):
-            cv2.drawMarker(display, tuple(round(value) for value in center_px), color,
-                           cv2.MARKER_DIAMOND, 20, 2, cv2.LINE_AA)
-
     def draw(self, frame):
         display = frame.copy()
 
@@ -1041,7 +739,15 @@ class MergeTurntableLoop:
 
         if self._materials:
             self.detector.draw_overlay(display, self._materials, self._cur_target_color)
-        self._draw_smooth_overlay(display)
+        measured = self.last_mm
+        if measured is not None:
+            x, y, z = measured
+            point = self._mm_to_pixel(x, y, z)
+            if point is not None:
+                cv2.drawMarker(display, point, (255, 0, 255), cv2.MARKER_CROSS, 16, 2)
+            text = f'RAW XY=({x:.1f}, {y:.1f}) mm'
+            cv2.putText(display, text, (10, 28), cv2.FONT_HERSHEY_SIMPLEX, 0.6, (0, 0, 0), 3)
+            cv2.putText(display, text, (10, 28), cv2.FONT_HERSHEY_SIMPLEX, 0.6, (255, 0, 255), 1)
 
         text = (f'STATE: {self.phase}  '
                 f'[{self.done_count}/{self.total_count}]')
@@ -1050,7 +756,6 @@ class MergeTurntableLoop:
                     cv2.FONT_HERSHEY_SIMPLEX, 0.7, (0, 0, 0), 4)
         cv2.putText(display, text, (10, 68),
                     cv2.FONT_HERSHEY_SIMPLEX, 0.7, state_color, 2)
-        self.draw_center_fit(display)
         return display
 
     # ---------------- 主循环 ----------------
@@ -1061,9 +766,6 @@ class MergeTurntableLoop:
             self.stm32.is_crane_done = False
             self.phase = PHASE_CRANE
             self._materials = []
-            self._raw_xyz = None
-            self.last_mm = None
-            self.last_dist = 0.0
             self.done_count = 0
             self._mcu_state = None
             self._state_since_ns = time.monotonic_ns()
@@ -1071,10 +773,7 @@ class MergeTurntableLoop:
             self._last_crane_rx_t = float('-inf')
             self._cur_target_color = (self.order[0] if self.seq_mode
                                       else self.target_color)
-            self._reset_smooth()
-            self._center_filter.reset()
-            self._center_preview = None
-            self._arc_samples.clear()
+            self._reset_target()
             self._stream_reason = 'waiting target visible...'
             print(f'↺ 已重置，计数归零 [0/{self.total_count}]')
 
@@ -1099,8 +798,7 @@ class MergeTurntableLoop:
         print(f'✅ YOLO ROI: y={self.roi_y}..{self.height}px, {mode_desc}')
         print(f'✅ 坐标原点: 相机主点 '
               f'({self.converter.cx:.1f},{self.converter.cy:.1f})px')
-        print(f'✅ 圆心连续 {self.stable_frames_required} 帧相距 '
-              f'≤ {self.max_size_mm:g} mm 时附发圆心')
+        print('原料站每帧仅发送当前物块观测，坐标直通，漏检不预测')
         if self.manual_step:
             print('手动预演：实时相机，串口关闭。按 c/空格推进一件，r 重置，q 退出')
         else:
@@ -1151,7 +849,7 @@ class MergeTurntableLoop:
                     self.target_color = color
                     if self.phase == PHASE_CRANE and not self._awaiting_grab_feedback:
                         self._cur_target_color = color
-                        self._reset_smooth()
+                        self._reset_target()
                     label = '当前目标色' if self._cur_target_color == color else '下一目标色'
                     print(f'🎯 {label}: {COLOR_NAMES[color]}({color})')
 

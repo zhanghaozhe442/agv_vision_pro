@@ -1,6 +1,8 @@
 """粗加工独立入口的 0x35 帧、消抖和完成反馈回归。"""
 
+import json
 from pathlib import Path
+from tempfile import TemporaryDirectory
 import struct
 import sys
 import unittest
@@ -9,7 +11,6 @@ from unittest.mock import Mock, patch
 import numpy as np
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from agv_vision.ring_process_task import RingProcessTask
 from agv_vision.serial_protocol import McuState, STM32Protocol
 from agv_vision.tasks import ring_place_grab
 
@@ -21,6 +22,64 @@ class RingPlacementObservationTests(unittest.TestCase):
         self.assertEqual(Path(args.model), Path(ring_place_grab.__file__).resolve().parent /
                          'data/close_range_finetune/best_close_range_v2.engine')
         self.assertEqual(ring_place_grab.parse_args(['--model', 'test.onnx']).model, 'test.onnx')
+
+    def test_task_code_second_batch_starts_grab_without_serial(self):
+        args = ring_place_grab.parse_args([
+            '--task-code', '412+321+214+312', '--batch', '2', '--phase', 'grab',
+            '--preview', '--res', '640', '--ring-cache-sec', '6'])
+        with patch.object(ring_place_grab, 'create_material_detector'), \
+                patch.object(ring_place_grab, 'open_camera', return_value=(Mock(), 2)), \
+                patch.object(ring_place_grab, 'set_camera_resolution', return_value=(640, 480)), \
+                patch.object(ring_place_grab, 'connect_serial') as connect:
+            flow = ring_place_grab.RingPlaceGrabTest(args)
+        self.addCleanup(flow.close)
+        connect.assert_not_called()
+        self.assertEqual(flow.grab_colors, [2, 1, 4])
+        self.assertEqual(flow.grab_order, (3, 1, 2))
+        self.assertEqual((flow.phase, flow.place_count, flow.target_ring), ('grab', 3, 3))
+        self.assertFalse(flow.detector.color_detect)
+        self.assertEqual(flow.identity.tracker.memory_seconds, 6.)
+        flow.identity.labels = ['2']
+        flow.restart()
+        self.assertEqual(flow.identity.labels, [])
+        self.assertEqual(flow.phase, 'place')
+
+    def test_image_replay_outputs_observations_without_opening_hardware(self):
+        with TemporaryDirectory() as folder:
+            output = Path(folder) / 'result'
+            with patch.object(ring_place_grab, 'open_camera') as camera, \
+                    patch.object(ring_place_grab.STM32Protocol, 'connect') as connect, \
+                    patch.object(ring_place_grab, 'create_material_detector'), \
+                    patch('agv_vision.ring_digit_reader.RingDigitReader.load'), \
+                    patch.object(ring_place_grab.cv2, 'imread', return_value=np.zeros((64, 64, 3), np.uint8)), \
+                    patch.object(ring_place_grab, 'TerminalKeyboard'):
+                ring_place_grab.main(['--image', 'test.png', '--output', str(output),
+                                      '--no-ros', '--headless', '--frames', '2', '--res', '640'],
+                                     ros_entry=True)
+            camera.assert_not_called()
+            connect.assert_not_called()
+            report = json.loads(output.with_suffix('.json').read_text())
+            self.assertTrue(report['preview'])
+            self.assertFalse(report['serial_connected'])
+            self.assertEqual((report['frames'], report['tx_count']), (2, 2))
+            self.assertTrue(output.with_suffix('.png').is_file())
+
+    def test_ros_entry_uses_configured_python_once(self):
+        with patch.dict('os.environ', AGV_PYTHON_EXECUTABLE='/project/bin/python3'), \
+                patch.object(ring_place_grab.os, 'execv', side_effect=SystemExit) as launch, \
+                patch.object(ring_place_grab, 'main') as main:
+            with self.assertRaises(SystemExit):
+                ring_place_grab.cached_main()
+            launch.assert_called_once_with('/project/bin/python3', ['/project/bin/python3', *sys.argv])
+            with patch.object(sys, 'executable', '/project/bin/python3'):
+                ring_place_grab.cached_main()
+            main.assert_called_once_with(ros_entry=True)
+
+    def test_ros_camera_defaults_and_explicit_port(self):
+        default = ring_place_grab.parse_args([], ros_entry=True)
+        self.assertEqual((default.camera, default.port, default.colors), (2, '/dev/ttyACM0', [4, 1, 2]))
+        args = ring_place_grab.parse_args(['--camera', '0', '--serial-port', '/dev/ttyUSB0'])
+        self.assertEqual((args.camera, args.port), (0, '/dev/ttyUSB0'))
 
     def test_row_search_preserves_original_coordinates_and_recovers_after_loss(self):
         detector = ring_place_grab.RingDetector(dict(
@@ -44,19 +103,21 @@ class RingPlacementObservationTests(unittest.TestCase):
             detector.process_frame(frame)
             self.assertEqual(detect.call_args.args[0].shape, (540, 960))
 
-    def make_flow(self, flow_type):
+    def make_flow(self, mode='digits'):
         args = ring_place_grab.parse_args([
             '--colors', '4', '1', '2', '--positions', '3', '1', '2',
-            '--ring-id-mode', 'tracking', '--res', '640',
+            '--ring-id-mode', mode, '--res', '640',
         ])
         protocol = STM32Protocol()
         protocol._connected = True
         protocol._serial = Mock(is_open=True, write=Mock(side_effect=len))
         with patch.object(ring_place_grab, 'create_material_detector'), \
-                patch('agv_vision.ring_process_task.RingIdentityVision'):
-            flow = flow_type(args, protocol=protocol)
+                patch.object(ring_place_grab, 'RingIdentityVision', wraps=ring_place_grab.RingIdentityVision) as identity:
+            if mode == 'digits':
+                identity.return_value = Mock(labels=[])
+            flow = ring_place_grab.RingPlaceGrabTest(args, protocol=protocol)
         self.addCleanup(flow.close)
-        if flow_type is RingProcessTask:
+        if mode == 'digits':
             flow.identity.rois = []
             observations = flow.identity.process
         else:
@@ -87,10 +148,10 @@ class RingPlacementObservationTests(unittest.TestCase):
         self.assertEqual(reserved, 0)
         return seq, job, type_flags, label, x, y, yaw, station
 
-    def test_both_entry_points_hold_ring_two_until_three_mcu_completions(self):
-        for flow_type in (ring_place_grab.RingPlaceGrabTest, RingProcessTask):
-            with self.subTest(flow=flow_type.__name__):
-                flow, protocol, observations = self.make_flow(flow_type)
+    def test_both_id_modes_hold_ring_two_until_three_mcu_completions(self):
+        for mode in ('tracking', 'digits'):
+            with self.subTest(mode=mode):
+                flow, protocol, observations = self.make_flow(mode)
                 def state(case, job=1, done=0):
                     protocol.on_mcu_state(McuState(4, 2, case, job, done, 0, 0, 0, 0))
 
@@ -133,7 +194,7 @@ class RingPlacementObservationTests(unittest.TestCase):
                 self.assertEqual(self.last_observation(protocol)[1:4], (1, 0x20, 2))
 
     def test_a_single_ring_position_jump_is_not_transmitted_as_visible(self):
-        flow, protocol, observations = self.make_flow(RingProcessTask)
+        flow, protocol, observations = self.make_flow()
         original, jumped = (410, 255), (160, 255)
         for point in (original, original, jumped, original):
             self.observe_rings(flow, observations, {2: point})
@@ -142,7 +203,7 @@ class RingPlacementObservationTests(unittest.TestCase):
         self.assertEqual(packets[1][6:12], packets[3][6:12])
 
     def test_three_misses_require_reconfirmation_of_the_same_ring(self):
-        flow, protocol, observations = self.make_flow(RingProcessTask)
+        flow, protocol, observations = self.make_flow()
         target = {2: (410, 255)}
         for positions in (target, target, {}, {}, {}, target, target):
             self.observe_rings(flow, observations, positions)
@@ -151,7 +212,7 @@ class RingPlacementObservationTests(unittest.TestCase):
                          [0x20, 0x21, 0x20, 0x20, 0x20, 0x20, 0x21])
 
     def test_headless_entry_point_steps_frames_and_closes_camera(self):
-        flow, protocol, observations = self.make_flow(ring_place_grab.RingPlaceGrabTest)
+        flow, protocol, observations = self.make_flow('tracking')
         flow.args.headless = True
         frame = np.zeros((480, 640, 3), dtype=np.uint8)
         flow.cap = Mock()
@@ -171,9 +232,9 @@ class RingPlacementObservationTests(unittest.TestCase):
         return dict(color_id=color, conf=0.9, box=(x - 10, y - 10, x + 10, y + 10))
 
     def test_grab_flags_ambiguous_color_and_confirms_each_job(self):
-        for flow_type in (ring_place_grab.RingPlaceGrabTest, RingProcessTask):
-            with self.subTest(flow=flow_type.__name__):
-                flow, protocol, _ = self.make_flow(flow_type)
+        for mode in ('tracking', 'digits'):
+            with self.subTest(mode=mode):
+                flow, protocol, _ = self.make_flow(mode)
                 flow.phase = ring_place_grab.PHASE_GRAB
                 flow.place_count = len(flow.place_order)
                 flow.material_detector.box_width_to_mm.side_effect = lambda box, _: (
