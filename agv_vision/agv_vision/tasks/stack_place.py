@@ -28,7 +28,8 @@ from agv_vision.coord_converter import CoordConverter, INTRINSICS, calibration_p
 from agv_vision.detection_filter import DetectionFilter, RingYawFilter
 from agv_vision.runtime_config import get_section
 from agv_vision.serial_protocol import STM32Protocol, VisionObservationMixin
-from agv_vision.tasks.manual_step import STEP_KEYS, StepGuard
+from agv_vision.tasks import parse_order_args
+from agv_vision.tasks.manual_step import RESTART_KEYS, STEP_KEYS, StepGuard
 from agv_vision.tasks.ring_centering import CENTER_RING, RingCentering, serialized
 from agv_vision.tasks.target_prediction import TimedKalmanFilter
 PROJECT_DIR = package_share()
@@ -43,17 +44,6 @@ def parse_args(argv=None, *, integrated=False):
     p.add_argument('camera', nargs='?', type=int, default=None)
     p.add_argument('--port', help='实机串口，例 /dev/ttyUSB0；实机运行必须指定')
     p.add_argument('--baud', type=int, default=115200)
-    p.add_argument('--first-round-colors', nargs=3, type=int, choices=range(1, 7),
-                   metavar=('FIRST', 'SECOND', 'THIRD'),
-                   help='第一轮实际放置的颜色，用于确认已有同色底层；1红 2黄 3蓝 4绿 5黑 6浅蓝')
-    p.add_argument('--order-colors', '--second-round-colors', nargs=3, type=int,
-                   choices=range(1, 7), dest='order_colors',
-                   help='兼容旧参数，仅校验颜色；实际码垛顺序固定为环号1→2→3')
-    p.add_argument('--slot-colors', nargs=3, type=int, choices=range(1, 7),
-                   metavar=('SLOT1', 'SLOT2', 'SLOT3'),
-                   help='第二轮车上槽位1/2/3颜色；用于匹配当前任务色的车上槽号')
-    p.add_argument('--select-by-color', action='store_true',
-                   help='兼容旧参数；现在始终按颜色匹配第二轮车上槽位')
     p.add_argument('--res', type=int, choices=MAIN_CAMERA_SIZES, default=DEFAULT_MAIN_CAMERA_RES)
     p.add_argument('--model', default=yolo_model_path(),
                    help='码垛 YOLO 模型，NX 默认近距 v2 TensorRT 引擎 (默认 %(default)s)')
@@ -84,33 +74,16 @@ def parse_args(argv=None, *, integrated=False):
     ros.add_argument('--no-ros', action='store_true', help='禁用ROS2串口日志')
     p.add_argument('--ros-topic', default='/stack_place/serial_log',
                    help='串口收发日志话题，std_msgs/String (默认 %(default)s)')
-    p.add_argument('--first-round-positions', nargs=3, type=int, choices=(1,2,3),
-                   help='必填：与第一轮实际颜色逐项对应的环号，决定各环底块颜色和码垛顺序')
-    args = p.parse_args(argv)
+    args, order = parse_order_args(p, argv)
+    if order is not None:
+        args.first_round_colors = order['batch1_colors']
+        args.first_round_positions = order['batch1_positions']
+        args.slot_colors = order['batch2_colors']
     if args.manual_step and (args.port or args.preview_only):
         p.error('--manual-step 与 --port 或 --preview-only 不能同时使用')
     args.dry_run = args.dry_run or args.manual_step
     if args.roi is None and not integrated and not args.preview_only:
         args.roi = scale_camera_roi(get_section('task')['tested_stack_roi'], MAIN_CAMERA_SIZES[args.res])
-    if args.first_round_positions is not None:
-        if sorted(args.first_round_positions) != [1,2,3] or args.first_round_colors is None:
-            p.error('第一层环位必须与颜色对应且为1/2/3排列')
-        args.ring_color_map = dict(zip(args.first_round_colors,args.first_round_positions))
-    if not args.preview_only and args.first_round_colors is None:
-        p.error('请指定 --first-round-colors，填写第一轮第1/2/3次实际放置的颜色')
-    if not args.preview_only:
-        if args.first_round_positions is None:
-            p.error('请指定 --first-round-positions，不能凭颜色列表猜测第一轮物料所在环号')
-        if args.slot_colors is None:
-            p.error('请指定 --slot-colors，填写第二轮车上槽位1/2/3的实际颜色')
-        if len(set(args.slot_colors)) != 3:
-            p.error('按颜色选槽位时，车上三个槽位的颜色必须不同')
-        if sorted(args.first_round_colors) != sorted(args.slot_colors):
-            p.error('第一轮目标颜色和第二轮车上颜色必须一致，才能按颜色选槽位')
-        if args.order_colors is not None and sorted(args.order_colors) != sorted(args.first_round_colors):
-            p.error('旧 --order-colors 参数必须包含第一轮的三个颜色各一次')
-        args.order_colors = [color for color, ring in sorted(args.ring_color_map.items(),
-                                                           key=lambda item: item[1])]
     if not integrated and not args.preview_only and not args.dry_run and not args.port:
         p.error('实机运行需要 --port；预演请用 --dry-run')
     args.min_area = args.min_area if args.min_area is not None else round(800 * calibration_pixel_scale(args.res) ** 2)
@@ -206,14 +179,9 @@ class StackPlaceFlow:
         self.emit = emit
         self.clock = clock
         self.serial_log = serial_log
-        color_to_ring = dict(getattr(args, 'ring_color_map', {}))
-        if (len(color_to_ring) != 3 or sorted(color_to_ring.values()) != [1, 2, 3]
-                or set(color_to_ring) != set(args.slot_colors)
-                or set(color_to_ring) != set(args.first_round_colors)):
-            raise ValueError('码垛需要第一轮实际颜色→环号1/2/3的完整对应关系及同色车槽')
-        self.ring_colors = tuple(color for color, ring in sorted(color_to_ring.items(),
-                                                               key=lambda item: item[1]))
-        args.order_colors = list(self.ring_colors)
+        # 第 1、2 组确定底块环位，第 3 组确定第二批车槽颜色。
+        ring_colors = dict(zip(args.first_round_positions, args.first_round_colors))
+        self.ring_colors = tuple(ring_colors[ring] for ring in (1, 2, 3))
         self.yaw_filter = RingYawFilter()
         self.target_filter = DetectionFilter(response=1)
         self.target_prediction = TimedKalmanFilter(self.target_filter.jump_mm, 0.5)
@@ -382,6 +350,22 @@ class StackPlaceFlow:
             self.emit('[DONE] stacked on rings 1 -> 2 -> 3')
 
     @serialized
+    def restart(self):
+        self.phase = 'ALIGN'
+        self.index = self.place_count = self.raw_count = 0
+        self.sent_at = None
+        self.resume_phase = self.disconnected_at = self.next_connect_at = None
+        self.pending_done = self.protocol.is_crane_done = False
+        self.centering.reset()
+        self.step_guard = StepGuard()
+        self.yaw_filter.reset()
+        self.target_filter.reset()
+        self.target_prediction.reset()
+        self.yaw_angle = 0.0
+        self.reject('restart: waiting for base block on ring2')
+        self.emit('[RESTART] 码垛从 2 号底块对中开始')
+
+    @serialized
     def step(self, candidates, ring_result=None, frame_seq=None):
         """candidates为ROI内物块；ring_result为全图圆环检测，用于车体yaw。"""
         if self.phase in ('DONE', 'ERROR'):
@@ -439,7 +423,7 @@ class StackPlaceFlow:
                                          reference_px=self.reference_px)
         except OSError:
             sent = False
-        if not sent:
+        if sent is False:
             self._log_serial(f'TX_FAILED VISION_OBS(0x35) job={self.placement} color={color} xy={xy}')
             self._wait_for_serial('VISION_OBS(0x35) write failed')
             return
@@ -555,6 +539,11 @@ class StackPlaceTask(StackPlaceFlow):
             'stability_frames': 8,
             'stability_threshold': 5.0, 'color_detect': False})
 
+    @serialized
+    def restart(self):
+        super().restart()
+        self.ring_detector.reset_stability()
+
     def step_frame(self, frame, frame_seq=None):
         if self.phase in VISION_PHASES:
             _, candidates = detect_candidates(self.detector, self.converter, frame, self.args.roi)
@@ -579,8 +568,8 @@ def run(args):
     want_web = (args.web or not has_gui or (args.manual_step and args.headless)) and args.web_port != 0
     if want_web:
         viewer = WebViewer(PREVIEW_TITLE, port=args.web_port,
-                           max_width=PREVIEW_WIDTH, save_raw=True)
-        print('浏览器画面: http://<本机IP>:%d/ (按钮代替 q/s/c/空格)' % viewer.port)
+                           max_width=PREVIEW_WIDTH, save_raw=True, restart_key=not args.preview_only)
+        print('浏览器画面: http://<本机IP>:%d/' % viewer.port)
     gui = (not args.headless) and has_gui and viewer is None
     cap = protocol = detector = ros_pub = None
     try:
@@ -644,13 +633,14 @@ def run(args):
             flow = StackPlaceFlow(args, protocol,
                                   serial_log=ros_pub.publish if ros_pub is not None else None)
             print('Stack ring order: 1 -> 2 -> 3; base colors: ' +
-                  ' -> '.join(COLORS[c] for c in args.order_colors))
-            slot_order = [args.slot_colors.index(c) + 1 for c in args.order_colors]
+                  ' -> '.join(COLORS[c] for c in flow.ring_colors))
+            slot_order = [args.slot_colors.index(c) + 1 for c in flow.ring_colors]
             print('车上同色槽位顺序: ' + ' -> '.join(map(str, slot_order)))
             if args.manual_step:
                 print('手动预演：实时相机，串口关闭。按 c/空格首次跳过对中，之后每次推进一件，q 退出')
             else:
                 print('逐帧发送 0x35 底块观测，收到 0x43 推进当前件')
+            print('按 r 重启码垛视觉流程，重新对中 2 号底块')
         print('camera=%s %dx%d GUI=%s mode=%s' %
               (camera, width, height, gui, 'preview' if args.preview_only else
                'dry-run' if args.dry_run else 'serial'))
@@ -709,7 +699,10 @@ def run(args):
                     break
                 if key in (ord('s'), ord('S')):
                     save_raw_snapshot(frame, 'stack_place_snapshot')
-                if flow and key in STEP_KEYS:
+                if flow and key in RESTART_KEYS:
+                    flow.restart()
+                    ring_detector.reset_stability()
+                elif flow and key in STEP_KEYS:
                     flow.simulate_done()
         return 2 if flow and flow.phase == 'ERROR' else 0
     finally:

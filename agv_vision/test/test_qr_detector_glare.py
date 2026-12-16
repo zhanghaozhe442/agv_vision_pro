@@ -25,16 +25,19 @@ class QRDetectorGlareTests(unittest.TestCase):
 
         frame = np.zeros((120, 120, 3), dtype=np.uint8)
 
+        det._next_standard -= 0.5
         ok1, d1 = det.process_frame(frame)
         self.assertFalse(ok1)
         self.assertEqual(d1, '412+321+214+312')
         self.assertTrue(det.is_scanning)
 
+        det._next_standard -= 0.5
         ok2, d2 = det.process_frame(frame)
         self.assertFalse(ok2)
         self.assertIsNone(d2)
         self.assertTrue(det.is_scanning)
 
+        det._next_standard -= 0.5
         ok3, d3 = det.process_frame(frame)
         self.assertTrue(ok3)
         self.assertEqual(d3, '412+321+214+312')
@@ -89,6 +92,7 @@ class QRDetectorGlareTests(unittest.TestCase):
         ]
         frame = np.full((120, 120, 3), 200, dtype=np.uint8)
 
+        det._next_standard -= 0.5
         ok, data = det.process_frame(frame)
         self.assertTrue(ok)
         self.assertEqual(data, '412+321+214+312')

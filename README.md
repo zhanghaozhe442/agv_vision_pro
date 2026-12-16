@@ -176,11 +176,13 @@ rviz2 -d "$(ros2 pkg prefix --share ls01b_v2)/rviz/ls01b_front.rviz"
 
 | 模块 | 路径 | 单独调试示例 |
 | --- | --- | --- |
-| 转盘抓取 | [agv_vision/agv_vision/tasks/turntable_grab.py](agv_vision/agv_vision/tasks/turntable_grab.py) | `python3 -m agv_vision.tasks.turntable_grab 2 --task 412+321+214+312 --batch 1` |
-| 粗加工放置与抓回（数字缓存 + YOLO） | [agv_vision/agv_vision/tasks/ring_place_grab.py](agv_vision/agv_vision/tasks/ring_place_grab.py) | `python3 -m agv_vision.tasks.ring_place_grab --camera 2` |
-| 码垛放置 | [agv_vision/agv_vision/tasks/stack_place.py](agv_vision/agv_vision/tasks/stack_place.py) | `python3 -m agv_vision.tasks.stack_place --camera 2` |
-| 暂存区单环放置 | [agv_vision/agv_vision/tasks/ring_place.py](agv_vision/agv_vision/tasks/ring_place.py) | `python3 -m agv_vision.tasks.ring_place --camera 2` |
+| 转盘抓取 | [agv_vision/agv_vision/tasks/turntable_grab.py](agv_vision/agv_vision/tasks/turntable_grab.py) | `python3 -m agv_vision.tasks.turntable_grab 2 --order 412+321+214+312 --batch 1 --manual-step` |
+| 粗加工放置与抓回（数字缓存 + YOLO） | [agv_vision/agv_vision/tasks/ring_place_grab.py](agv_vision/agv_vision/tasks/ring_place_grab.py) | `python3 -m agv_vision.tasks.ring_place_grab 2 --order 412+321+214+312 --batch 2 --manual-step` |
+| 码垛放置 | [agv_vision/agv_vision/tasks/stack_place.py](agv_vision/agv_vision/tasks/stack_place.py) | `python3 -m agv_vision.tasks.stack_place 2 --order 412+321+214+312 --manual-step` |
+| 暂存区单环放置 | [agv_vision/agv_vision/tasks/ring_place.py](agv_vision/agv_vision/tasks/ring_place.py) | `python3 -m agv_vision.tasks.ring_place 2 --order 412+321+214+312 --manual-step` |
 | 通用相机工具 | [agv_vision/agv_vision/tasks/camera_utils.py](agv_vision/agv_vision/tasks/camera_utils.py) | 供上述模块复用 |
+
+以上示例使用相机 2，按 `c` 或空格手动推进，不连接串口。四组数字的含义和批次选择见[工位指令码](agv_vision/agv_vision/tasks/README.md#工位指令码)。
 
 ## 文件迁移与配置
 

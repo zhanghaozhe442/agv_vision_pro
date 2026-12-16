@@ -4,9 +4,8 @@
 持续发送 2 号环的 0x35 观测。MCU 完成 P0 后，每次 0x43 推进一件。
 
 用法:
-    python -m agv_vision.tasks.ring_place
-    python -m agv_vision.tasks.ring_place /dev/ttyUSB0
-    python -m agv_vision.tasks.ring_place --camera 0 --res 640 --port /dev/ttyUSB0
+    python -m agv_vision.tasks.ring_place --order 412+321+214+312
+    python -m agv_vision.tasks.ring_place 0 --res 640 --port /dev/ttyUSB0
     python -m agv_vision.tasks.ring_place --timeout 60
     python -m agv_vision.tasks.ring_place --ros   # 串口收发记录发到ROS话题
     python -m agv_vision.tasks.ring_place --ring-digit-model-dir /path/to/model  # 指定CNN模型
@@ -43,7 +42,9 @@ from agv_vision.ring_identity_cache import RingIdentityVision
 from agv_vision.camera_modes import DEFAULT_MAIN_CAMERA_RES, MAIN_CAMERA_SIZES
 from agv_vision.coord_converter import CoordConverter, INTRINSICS, calibration_pixel_scale
 from agv_vision.detection_filter import DetectionFilter, RingYawFilter
-from agv_vision.tasks.manual_step import STEP_KEYS, StepGuard
+from agv_vision.runtime_config import get_section
+from agv_vision.tasks import parse_order_args
+from agv_vision.tasks.manual_step import RESTART_KEYS, STEP_KEYS, StepGuard
 from agv_vision.tasks.ring_centering import CENTER_RING, RingCentering, serialized
 from agv_vision.tasks.ring_protocol import RingSTM32Protocol as STM32Protocol
 
@@ -58,7 +59,6 @@ from agv_vision.tasks.web_view import (
 )
 
 
-RING_SEQUENCE = (1, 2, 3)
 SERIAL_RESCAN_INTERVAL = 2.0
 SLOT_COLORS = {1: (0, 0, 255), 2: (0, 255, 0), 3: (255, 0, 0)}
 
@@ -80,14 +80,6 @@ def parse_args(argv):
                    help='实时相机手动预演，按 c/空格推进，禁用串口')
     p.add_argument('--res', type=int, choices=MAIN_CAMERA_SIZES, default=DEFAULT_MAIN_CAMERA_RES,
                    help='分辨率宽度 (配置默认 %(default)s)')
-    p.add_argument('--ring-order', nargs=3, type=int, choices=(1, 2, 3),
-                   help='按车上颜色顺序与二维码映射得到的暂存环位顺序')
-    p.add_argument('--colors', nargs=3, type=int, choices=range(1, 7),
-                   help='第一轮二维码物料颜色')
-    p.add_argument('--positions', nargs=3, type=int, choices=(1, 2, 3),
-                   help='与 --colors 对应的暂存环位')
-    p.add_argument('--slot-colors', nargs=3, type=int, choices=range(1, 7),
-                   help='粗加工抓回后车上槽位1/2/3的实际颜色')
     p.add_argument('--timeout', type=float, default=0.0,
                    help='MCU 完成 P0 后等待 crane_done 的超时秒数, '
                         '0=不限 (默认0)')
@@ -126,7 +118,9 @@ def parse_args(argv):
                    help='浏览器端口, 0=关闭 (默认 8080)')
     p.add_argument('--no-window', action='store_true',
                    help='禁用本地窗口, 只保留浏览器画面')
-    args = p.parse_args(argv)
+    args, order = parse_order_args(p, argv, default=get_section('task')['task_code'])
+    args.colors = order['batch1_colors']
+    args.positions = order['batch1_positions']
     args.port = args.port or args.port_opt
     if args.manual_step and args.port:
         p.error('--manual-step 与串口参数不能同时使用')
@@ -243,7 +237,7 @@ class RosSerialTxPublisher:
 
 
 class RingPlaceTest:
-    """摄像头检测圆环 → 持续发 2 号环坐标 → 等 crane_done"""
+    """摄像头检测圆环 → 先锁定 2 号环，收到 0x43 后按任务码依次发送各环坐标"""
 
     def __init__(self, args, ros_pub=None, *, protocol=None, frame_size=None):
         self.args = args
@@ -254,22 +248,9 @@ class RingPlaceTest:
         self.target_filter = DetectionFilter()
         self.centering = RingCentering(4)
         self.step_guard = StepGuard()
-        self.ring_seq = list(getattr(args, 'ring_order', None) or RING_SEQUENCE)
-        colors, positions = getattr(args, 'colors', None), getattr(args, 'positions', None)
-        slots = getattr(args, 'slot_colors', None)
-        if any(v is not None for v in (colors, positions, slots)):
-            if (any(v is None for v in (colors, positions, slots))
-                    or len(set(colors)) != 3 or sorted(colors) != sorted(slots)
-                    or sorted(positions) != [1, 2, 3]):
-                raise ValueError('必须提供一致的二维码颜色、环位和车上槽位颜色')
-            mapping = dict(zip(colors, positions))
-            # 下位机按车上槽位1/2/3顺序取料，按各槽位实际颜色确定目标环位。
-            self.ring_seq = [mapping[color] for color in slots]
-            self.placement_colors = list(slots)
-        else:
-            self.placement_colors = []
-        if sorted(self.ring_seq) != [1, 2, 3]:
-            raise ValueError('暂存环位顺序必须为 1/2/3 的排列')
+        # 第一批抓回按任务色依次入槽，暂存按对应的物理环位放置。
+        self.ring_seq = args.positions
+        self.placement_colors = args.colors
         self.ring_idx = 0
         self.target_ring = self.ring_seq[0]
         self.phase = PHASE_ALIGN
@@ -380,26 +361,43 @@ class RingPlaceTest:
 
     @serialized
     def _on_mcu_state(self, state):
-        if self.phase == PHASE_ALIGN and self.centering.update(state):
-            self._send_t0 = time.time()
-            self._ros_log('MCU 已完成 P0，等待三件放置反馈')
+        if self.phase == PHASE_ALIGN:
+            self.centering.record_state(state)
+
+    def _finish_centering(self, source):
+        self.centering.active = False
+        self.stm32.is_crane_done = False
+        self.detector.reset_stability()
+        self.yaw_filter.reset()
+        self.target_filter.reset()
+        self.last_mm = None
+        self._send_t0 = time.time()
+        self._reason = f'ring{self.target_ring}: job={self.ring_idx + 1} waiting 0x43'
+        self._ros_log(f'{source} 2 号环对中完成，开始按任务码发送环{self.target_ring}')
+        print(f'✅ 2 号环对中完成 ({source})，开始按任务码发送物理环{self.target_ring}')
 
     @serialized
     def _consume_place_done(self):
         if not self.stm32.is_crane_done:
             return False
         self.stm32.is_crane_done = False
-        if self.phase != PHASE_ALIGN or not self.centering.accept_placement(self.place_count):
-            self._ros_log('忽略参考对中期间或重复的 0x43')
+        if self.phase != PHASE_ALIGN or not self.centering.accept_crane_done(self.place_count):
+            self._ros_log('忽略重复或非放置阶段的 0x43')
             return False
         if not self.step_guard.accept(manual=False):
             return False
+        if self.centering.active:
+            self._finish_centering('RX 0x43')
+            return True
         self._on_place_done()
         return True
 
     @serialized
     def simulate_done(self):
         if self.phase == PHASE_ALIGN and self.step_guard.accept(manual=True):
+            if self.centering.active:
+                self._finish_centering('MANUAL')
+                return
             self._ros_log(f'MANUAL place ring={self.target_ring}')
             print(f'手动推进暂存环{self.target_ring}')
             self._on_place_done()
@@ -407,7 +405,7 @@ class RingPlaceTest:
     def step_align(self, result, slot_mm):
         if self._consume_place_done():
             return
-        ring = CENTER_RING
+        ring = CENTER_RING if self.centering.active else self.target_ring
         target = self.target_filter.update(slot_mm.get(ring))
         yaw = self.yaw_filter.update(result)
         reference = (self.detector.center_x, self.detector.center_y)
@@ -419,7 +417,8 @@ class RingPlaceTest:
             self.cc_count += 1
             self._ros_log(f'TX 0x35 job={self.ring_idx + 1} ring={ring} xy={target} yaw={yaw:.2f}')
 
-        self._reason = 'ring2: waiting MCU P2' if self.centering.active else 'waiting 0x43'
+        self._reason = ('ring2: waiting 0x43' if self.centering.active
+                        else f'ring{ring}: job={self.ring_idx + 1} waiting 0x43')
         if self._consume_place_done():
             return
 
@@ -442,11 +441,15 @@ class RingPlaceTest:
             return
 
         self.target_ring = self.ring_seq[self.ring_idx]
-        self._reason = f'job={self.ring_idx + 1} waiting 0x43'
+        self.detector.reset_stability()
+        self.yaw_filter.reset()
+        self.target_filter.reset()
+        self.last_mm = None
+        self._reason = f'ring{self.target_ring}: job={self.ring_idx + 1} waiting 0x43'
 
     @serialized
     def restart(self):
-        self.place_count = 0
+        self.place_count = self.cc_count = 0
         self.ring_idx = 0
         self.target_ring = self.ring_seq[0]
         self.phase = PHASE_ALIGN
@@ -458,6 +461,9 @@ class RingPlaceTest:
         self.centering.reset()
         self.step_guard = StepGuard()
         self._last_result, self._last_slots = {}, {}
+        self._slot_labels, self._slot_depths = [], {}
+        self._slot_tracking_status = ''
+        self.last_mm = None
         self._send_t0 = None
         self._reason = 'restart: centering ring2'
         print('🔄 重新开始: 先对中 2 号环')
@@ -507,7 +513,7 @@ class RingPlaceTest:
         if result:
             self.detector.draw_overlay(display, result, labels=self._slot_labels or None)
 
-        ring = CENTER_RING
+        ring = CENTER_RING if self.centering.active else self.target_ring
         cv2.putText(display,
                     f'[PLACE] ring={ring}/3 '
                     f'phase={self.phase} done={self.place_count}',
@@ -599,7 +605,7 @@ class RingPlaceTest:
                     break
                 elif key in (ord('s'), ord('S')):
                     save_raw_snapshot(frame, 'ring_place_snapshot')
-                elif key == ord('r'):
+                elif key in RESTART_KEYS:
                     self.restart()
                 elif key in STEP_KEYS:
                     self.simulate_done()
@@ -632,7 +638,7 @@ def main():
     try:
         if want_web:
             viewer = WebViewer('Ring Place Test', port=args.web_port,
-                               max_width=PREVIEW_WIDTH, save_raw=True)
+                               max_width=PREVIEW_WIDTH, save_raw=True, restart_key=True)
             print(f'🌐 无桌面/浏览器模式: http://<本机IP>:{viewer.port}/ '
                   f'(按钮代替 q/s/r/c/空格)')
         flow = RingPlaceTest(args, ros_pub=ros_pub)

@@ -4,6 +4,7 @@ import time
 
 
 STEP_KEYS = (ord('c'), ord('C'), ord(' '))
+RESTART_KEYS = (ord('r'), ord('R'))
 
 
 class StepGuard:

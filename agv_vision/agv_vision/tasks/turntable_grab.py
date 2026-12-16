@@ -6,13 +6,12 @@
 
 YOLO 只处理固定 ROI 区域，微调目标由检测到的物块中心计算。
 
-目标确认后直接报告当前帧实测坐标，漏检时标记不可见。
+目标确认后直接报告当前帧实测坐标，漏检时跳过空观测。
 按任务色顺序装入车槽 1/2/3，每件等待 0x43。
 
 用法:
-  python turntable_grab.py --task "412+321+214+312" --batch 1
-  python turntable_grab.py 3 /dev/ttyUSB0 --seq "421+123"
-  python turntable_grab.py --order "4 2 1" --web
+  python turntable_grab.py --order 412+321+214+312 --batch 1
+  python turntable_grab.py 3 /dev/ttyUSB0 --order 412+321+214+312 --batch 2
 
 常用选项:
   --res 320|640|1920      分辨率宽度 (默认使用配置文件的 camera.main_camera_res)
@@ -20,13 +19,13 @@ YOLO 只处理固定 ROI 区域，微调目标由检测到的物块中心计算�
   --conf 0.25        YOLO 置信度阈值
   --iou 0.45         YOLO NMS IoU 阈值
   --min-area N       物块检测框等效面积过滤 (默认: 320=200, 640=800)
-  --task CODE        四组任务码，按 --batch 选择颜色顺序
+  --order CODE        四组任务码，按 --batch 选择颜色顺序
   --ros / --no-ros   启用/禁用ROS2串口收发记录话题
 
 洋红十字标出当前帧确认的物块坐标。
 
 按键:
-  r 重置本轮   1-6 选择单色模式的目标色
+  r 重置本轮
   f    强制推进当前件
   c/空格  手动推进当前件，串口保持连接
   s 保存原图   q 退出
@@ -55,9 +54,8 @@ from agv_vision.camera_modes import DEFAULT_MAIN_CAMERA_RES, MAIN_CAMERA_SIZES, 
 from agv_vision.coord_converter import CoordConverter, INTRINSICS, calibration_pixel_scale
 from agv_vision.runtime_config import get_section
 from agv_vision.detection_filter import DetectionFilter
-from agv_vision.serial_protocol import STM32Protocol
-from agv_vision.task_code import turntable_task_slots
-
+from agv_vision.serial_protocol import STM32Protocol, _validate_rx_frame
+from agv_vision.tasks import parse_order_args
 from agv_vision.tasks.manual_step import STEP_KEYS, StepGuard
 from agv_vision.tasks.camera_utils import (
     open_camera,
@@ -114,10 +112,6 @@ def parse_args(argv):
                    help='串口设备, 如 /dev/ttyUSB0 (省略则自动搜索)')
     p.add_argument('--manual-step', action='store_true',
                    help='实时相机手动预演，按 c/空格推进，禁用串口')
-    p.add_argument('color', nargs='?', type=int, default=None,
-                   help='目标颜色编号 1-6')
-    p.add_argument('--color', dest='color_opt', type=int, default=1,
-                   help='目标颜色编号 (默认1=红)')
     p.add_argument('--res', type=int, choices=MAIN_CAMERA_SIZES, default=DEFAULT_MAIN_CAMERA_RES,
                    help='分辨率宽度 (配置默认 %(default)s)')
     p.add_argument('--model', default=yolo_model_path(),
@@ -131,17 +125,6 @@ def parse_args(argv):
     p.add_argument('--only-target', action='store_true', help=argparse.SUPPRESS)
     p.add_argument('--roi', type=int, nargs=4, default=None,
                    help='YOLO ROI "x y w h" (默认读取 agv_runtime.yaml 中的 turntable_vision.roi)')
-    p.add_argument('--order', default=None,
-                   help='自动抓取顺序 "3 1 2" (颜色编号 1-6, 空格分隔)')
-    p.add_argument('--seq', default=None,
-                   help='顺序抓取 "颜色序列+车上槽位序列", 如 "4 2 1+123" '
-                        '(依次抓4、2、1到车槽1、2、3)')
-    p.add_argument('--count', type=int, default=3,
-                   help='闭环抓取物块个数 (默认3)')
-    p.add_argument('--task', default=None,
-                   help='四组比赛任务码；两组只用于独立调试的颜色+车槽映射')
-    p.add_argument('--batch', type=int, choices=(1, 2), default=1,
-                   help='四组任务码选择批次；车槽按该批颜色顺序编号1/2/3')
     # 仅兼容旧命令，原料站始终直通实测坐标。
     p.add_argument('--stable-frames', '--dz-frames', type=int, help=argparse.SUPPRESS)
     p.add_argument('--smooth-alpha', type=float, help=argparse.SUPPRESS)
@@ -161,94 +144,13 @@ def parse_args(argv):
                    help='浏览器端口, 0=关闭 (默认 8080)')
     p.add_argument('--no-window', action='store_true',
                    help='禁用本地窗口, 只保留浏览器画面')
-    args = p.parse_args(argv)
+    args, order = parse_order_args(p, argv, select_batch=True)
+    args.colors = order[f'batch{args.batch}_colors']
     if args.manual_step and args.port:
         p.error('--manual-step 与串口参数不能同时使用')
-    if args.color is not None:
-        args.color_opt = args.color
-    if args.color_opt not in COLOR_NAMES:
-        print(f'⚠️  无效颜色编号: {args.color_opt}, 使用 1(red)')
-        args.color_opt = 1
     if args.min_area is None:
         args.min_area = round(800 * calibration_pixel_scale(args.res) ** 2)
-    if args.count < 1:
-        print(f'⚠️  无效 --count {args.count} (需>=1), 使用 3')
-        args.count = 3
-    if args.seq and (args.task or args.order):
-        p.error('--seq 与 --task/--order 只能选择一种任务来源')
-    if args.order:
-        args.order = parse_order(args.order)
-        if not args.order:
-            p.error('--order 需要明确的颜色顺序')
-    args.task_map = parse_task(args.task, batch=args.batch)
-    if args.task is not None:
-        if args.task_map is None:
-            p.error('--task 必须是有效四组比赛码或两组独立调试槽位表')
-        colors = list(args.task_map)
-        if args.order is not None and args.order != colors:
-            p.error('--order 与 --task 颜色顺序冲突')
-        args.order = colors
-    if args.seq is not None:
-        args.order, args.task_map = parse_seq(args.seq)
-        if not args.order:
-            p.error('--seq 需要颜色顺序和对应车槽，例如 421+123')
-    if args.order:
-        args.count = len(args.order)
-        if args.count > 3 or len(set(args.order)) != args.count:
-            p.error('每批需要 1~3 个不同的颜色')
-        expected = {color: slot for slot, color in enumerate(args.order, 1)}
-        if args.task_map and args.task_map != expected:
-            p.error('车槽须按抓取顺序填写 1/2/3，例如 421+123')
-        args.task_map = expected
     return args
-
-
-def parse_seq(seq_str):
-    """独立脚本使用显式的颜色序列和车槽序列。"""
-    parts = ''.join(seq_str.split()).split('+')
-    if len(parts) != 2:
-        return None, None
-    colors, slots = parts
-    if (not colors or len(colors) != len(slots)
-            or any(c not in '123456' for c in colors)
-            or any(c not in '123' for c in slots)):
-        return None, None
-    order = list(map(int, colors))
-    return order, dict(zip(order, map(int, slots)))
-
-
-def parse_order(order_str):
-    """解析 "--order 3 1 2" 为颜色编号列表, 非法输入返回 None"""
-    if not order_str:
-        return None
-    parts = [s for s in str(order_str).replace(',', ' ').split() if s]
-    colors = []
-    for s in parts:
-        if not s.isdigit():
-            print(f'⚠️  --order 含非数字: "{s}", 忽略自动顺序')
-            return None
-        c = int(s)
-        if c not in COLOR_NAMES:
-            print(f'⚠️  无效颜色编号 {c}, 忽略自动顺序')
-            return None
-        colors.append(c)
-    if not colors:
-        return None
-    print(f'✅ 自动抓取顺序: '
-          f'{" -> ".join(f"{COLOR_NAMES[c]}({c})" for c in colors)}')
-    return colors
-
-
-def parse_task(task_str, batch=1):
-    """比赛四组码：车槽按所选批次颜色顺序；两组码：独立调试的显式车槽。"""
-    if task_str is None:
-        return None
-    mapping = turntable_task_slots(task_str, batch)
-    if mapping is None:
-        print(f'⚠️  --task 格式或规则错误: "{task_str}"')
-    else:
-        print('✅ 任务映射 (颜色->车上槽位): ' + str(mapping))
-    return mapping
 
 
 def ros_available():
@@ -345,21 +247,16 @@ class MergeTurntableLoop:
         self._awaiting_grab_feedback = False
         self.camera_index = args.camera
         self.port = args.port or ''
-        self.target_color = args.color_opt
-        self.order = args.order              # None=非顺序, list=顺序颜色
-        self.seq_mode = self.order is not None   # 顺序抓取: 固定目标色
-        self.total_count = (len(self.order) if self.seq_mode
-                            else args.count)     # 闭环抓取目标个数
-        if not 1 <= self.total_count <= 3:
-            raise ValueError('0x35 转盘每批必须包含 1~3 件物料')
-        self.done_count = 0                  # 已抓取个数 (=当前顺序下标)
-        self.color_to_ring = {color: slot for slot, color in enumerate(self.order or (), 1)}
-        if args.task_map and args.task_map != self.color_to_ring:
-            raise ValueError('车上槽位与任务顺序不一致')
-        if protocol is None and not self.seq_mode and not args.manual_step:
-            raise ValueError('独立运行请指定 --task、--seq 或 --order')
+        self.order = args.colors
+        self.total_count = len(self.order)
+        self.done_count = 0
 
         turntable_cfg = get_section('turntable_vision')
+        self.verify_points = turntable_cfg.get('verify_points', [None] * 3)
+        self.verify_size = turntable_cfg.get('verify_size')
+        self.verify_required = self.verify_points != [None] * 3
+        self._verify_timer = None
+        self.cancel_verify()
         # 摄像头 + 分辨率
         # 集成模式接收 ROS 图像和共享协议；独立测试仍自行打开相机。
         if protocol is not None:
@@ -491,8 +388,7 @@ class MergeTurntableLoop:
         self.grab_count = 0
         self.start_time = time.time()
         self._stream_reason = ''
-        self._cur_target_color = (self.order[0] if self.seq_mode
-                                  else self.target_color)
+        self._cur_target_color = self.order[0]
         self._last_serial_scan = 0.0
         self._materials = []
         # 只确认新目标和位置突变，response=1 不创建 Kalman。
@@ -537,8 +433,141 @@ class MergeTurntableLoop:
         hexs = ' '.join(f'{b:02X}' for b in raw)
         text = f'{RX_LABELS.get(name, name)} [{hexs}]'
         self._pub_rx(text)
+        if name == 'grab_verify':
+            try:
+                request = _validate_rx_frame(raw, 0x2C, 10)
+            except ValueError:
+                return
+            with self._state_lock:
+                self._request_verify(request)
         if name == 'crane_done':
             self._on_crane_done_rx()
+
+    def cancel_verify(self):
+        with self._state_lock:
+            if self._verify_timer:
+                self._verify_timer.cancel()
+            self._verify_timer = None
+            self._verify_request = None
+            self._verify_reply = None
+            self._verified = False
+
+    def _valid_points(self):
+        points = self.verify_points
+        return (self.verify_size == [self.width, self.height]
+                and isinstance(points, list) and len(points) == 3
+                and all(isinstance(p, list) and len(p) == 2
+                        and all(type(v) is int for v in p)
+                        and 0 <= p[0] < self.width and 0 <= p[1] < self.height
+                        for p in points))
+
+    @staticmethod
+    def _verify_color_name(color):
+        return {1: '红', 2: '黄', 3: '蓝', 4: '绿', 5: '黑', 6: '浅蓝'}.get(color, f'未知({color})')
+
+    def _reject_verify(self, raw, reason):
+        sent = self.stm32.grab_verify_send(*raw[2:6], 0, 5)
+        print(f'[复核] 未执行检测：{reason}，0x37 result=05 发送{"成功" if sent else "失败"}', flush=True)
+
+    def _request_verify(self, raw):
+        if self._closed:
+            return
+        self.verify_required = True
+        seq, batch, job, slot, target, reserved = raw[2:8]
+        print(f'[复核] 收到请求 0x2C seq={seq} 批次={batch} 第{job}件 槽={slot} '
+              f'目标={self._verify_color_name(target)}({target})', flush=True)
+        if (not seq or reserved or not self._awaiting_grab_feedback
+                or self.phase != PHASE_CRANE or batch != self.args.batch
+                or job != self.done_count + 1 or slot != job
+                or target != self._cur_target_color):
+            self._reject_verify(raw, '任务或状态不匹配')
+            return
+        if raw == self._verify_request:
+            if self._verify_reply is None:
+                print('[复核] 重复请求，正在等待新帧', flush=True)
+            else:
+                if time.monotonic() - self._reply_time <= 4:
+                    print('[复核] 重复请求，重发缓存结果', flush=True)
+                    self._send_verify()
+                else:
+                    self._verified = False
+                    self._reject_verify(raw, '缓存已过期，请换序号')
+            return
+        if self._verify_timer or (self._verify_request and self._verify_request[2] == seq):
+            self._reject_verify(raw, '正在复核或序号冲突')
+            return
+        self.cancel_verify()
+        self._verify_request = raw
+        self._verify_last_frame = self.stm32.frame_seq
+        self._deadline = time.monotonic() + 0.8
+        if not self._valid_points():
+            print('[复核] 检测点无效或配置分辨率不匹配', flush=True)
+            self._finish_verify(0, 4)
+            return
+        self._verify_timer = threading.Timer(0.8, self._expire_verify, args=(raw,))
+        self._verify_timer.daemon = True
+        self._verify_timer.start()
+
+    def _expire_verify(self, request):
+        with self._state_lock:
+            if request is self._verify_request and self._verify_timer:
+                print('[复核] 等待相机新帧超时', flush=True)
+                self._finish_verify(0, 4)
+
+    def _send_verify(self):
+        sent = self.stm32.grab_verify_send(*self._verify_request[2:6], *self._verify_reply)
+        self._verified = bool(sent and self._verify_reply[1] == 0)
+        seen, result = self._verify_reply
+        verdict = {0: '抓取成功', 1: '抓取失败，三个点均未检测到目标', 4: '复核失败，无法判定抓取结果'}[result]
+        print(f'[复核] {verdict} | 0x37 seq={self._verify_request[2]} seen={seen} '
+              f'result={result:02X} 发送{"成功" if sent else "失败"}', flush=True)
+        self._pub_tx('GRAB_VERIFY(0x37)', str(self._verify_reply), sent)
+
+    def _finish_verify(self, seen, result):
+        if self._verify_timer:
+            self._verify_timer.cancel()
+        self._verify_timer = None
+        self._verify_reply = (seen, result)
+        self._reply_time = time.monotonic()
+        self._send_verify()
+
+    def _verify_frame(self, frame):
+        if not self._verify_timer:
+            return
+        if self._verify_last_frame == self.stm32.frame_seq:
+            return
+        self._verify_last_frame = self.stm32.frame_seq
+        if frame is None or list(frame.shape[1::-1]) != self.verify_size:
+            print('[复核] 空帧或图像尺寸不匹配', flush=True)
+            self._finish_verify(0, 4)
+            return
+        try:
+            self.detector.set_roi(None)
+            self._materials = self.detector.detect_all(frame)
+        except Exception as exc:
+            print(f'入槽复核检测失败: {exc}')
+            self._finish_verify(0, 4)
+            return
+        finally:
+            self.detector.set_roi(self.detect_roi)
+        if time.monotonic() >= self._deadline:
+            print('[复核] 检测超时', flush=True)
+            self._finish_verify(0, 4)
+            return
+        target = self._cur_target_color
+        labels = []
+        found = False
+        for idx, (x, y) in enumerate(self.verify_points, 1):
+            colors = set()
+            for material in self._materials:
+                x1, y1, x2, y2 = material['box']
+                if x1 <= x <= x2 and y1 <= y <= y2:
+                    colors.add(material['color_id'])
+            found |= target in colors
+            name = '/'.join(self._verify_color_name(c) for c in sorted(colors)) or '未检出'
+            labels.append(f'点{idx}({x},{y})={name}')
+        print('[复核] 检测车上转盘物料为 ' + '，'.join(labels), flush=True)
+        self._finish_verify(target if found else 0, 0 if found else 1)
 
     def _on_crane_done_rx(self):
         """回调和标志轮询共用一次消费；只确认已经发送坐标的当前目标。"""
@@ -546,13 +575,15 @@ class MergeTurntableLoop:
             self.stm32.is_crane_done = False
             if (self._closed or self.done_count >= self.total_count
                     or self.phase != PHASE_CRANE
+                    or (self.verify_required and
+                        (not self._verified or time.monotonic() - self._reply_time > 4))
                     or not self._awaiting_grab_feedback):
                 return False
             now = time.monotonic()
             state = self._mcu_state
             confirmed = (state is not None and state.done == self.done_count + 1
                          and state.job in (self.done_count + 1, self.done_count + 2))
-            if not confirmed and now - self._last_crane_rx_t < CRANE_DONE_DEBOUNCE:
+            if not self._verified and not confirmed and now - self._last_crane_rx_t < CRANE_DONE_DEBOUNCE:
                 return False
             if not self.step_guard.accept(manual=False):
                 return False
@@ -563,6 +594,7 @@ class MergeTurntableLoop:
     def _auto_reconnect_serial(self):
         if self.manual_step or self.stm32.is_connected:
             return
+        self.cancel_verify()
         now = time.time()
         if now - self._last_serial_scan < SERIAL_RESCAN_INTERVAL:
             return
@@ -667,7 +699,7 @@ class MergeTurntableLoop:
         box = (best or (mats[0] if mats else {})).get('box')
         self.last_dist = math.hypot(*self.last_mm[:2]) if self.last_mm is not None else 0.0
         job = self.done_count + 1
-        slot = self.color_to_ring.get(color, job)
+        slot = job  # 车槽 1～3 按本批抓取顺序装料。
         xy = self.last_mm[:2] if self.last_mm is not None else None
         sent = self.stm32.observe(1, job, 1, slot, xy=xy, box=box, matches=len(mats),
                                   roi=self.detect_roi,
@@ -675,7 +707,8 @@ class MergeTurntableLoop:
         if sent and xy is not None:
             self.send_count += 1
             self._awaiting_grab_feedback = True
-        self._pub_tx('VISION_OBS(0x35)', f'job={job} slot={slot} color={color} xy={xy}', sent)
+        if sent is not None:
+            self._pub_tx('VISION_OBS(0x35)', f'job={job} slot={slot} color={color} xy={xy}', sent)
         return self.last_mm
 
     def _start_color_grab(self):
@@ -689,6 +722,10 @@ class MergeTurntableLoop:
 
     def step_crane(self, frame):
         """持续发送当前颜色的新坐标，直到收到抓取完成反馈。"""
+        if self._verify_request is not None:
+            self._verify_frame(frame)
+            self._stream_reason = f'grab verify: {self._verify_reply or "checking"}'
+            return
         self._stream_target(frame)
         color = self._cur_target_color
         label = f'{COLOR_NAMES[color]}({color}) [{self.done_count + 1}/{self.total_count}]'
@@ -704,6 +741,7 @@ class MergeTurntableLoop:
                     or self.phase != PHASE_CRANE):
                 return False
             self._awaiting_grab_feedback = False
+            self.cancel_verify()
             self.grab_count += 1
 
             grabbed = self._cur_target_color
@@ -720,15 +758,17 @@ class MergeTurntableLoop:
                       f'个物块, 流程 DONE')
                 return
 
-            if self.seq_mode:
-                self._cur_target_color = self.order[self.done_count]
-            else:
-                self._cur_target_color = self.target_color
+            self._cur_target_color = self.order[self.done_count]
             color = self._cur_target_color
             nxt = f'{COLOR_NAMES[color]}({color})'
             self._start_color_grab()
             print(f'➡️  第 {self.done_count + 1}/{self.total_count} 个: '
                   f'开始跟踪目标 {nxt}')
+
+    def draw_verify_points(self, display):
+        if self._valid_points():
+            for point in self.verify_points:
+                cv2.drawMarker(display, tuple(point), (0, 255, 255), cv2.MARKER_CROSS, 18, 2)
 
     def draw(self, frame):
         display = frame.copy()
@@ -739,6 +779,7 @@ class MergeTurntableLoop:
 
         if self._materials:
             self.detector.draw_overlay(display, self._materials, self._cur_target_color)
+        self.draw_verify_points(display)
         measured = self.last_mm
         if measured is not None:
             x, y, z = measured
@@ -762,6 +803,7 @@ class MergeTurntableLoop:
 
     def reset_round(self):
         with self._state_lock:
+            self.cancel_verify()
             self._awaiting_grab_feedback = False
             self.stm32.is_crane_done = False
             self.phase = PHASE_CRANE
@@ -771,8 +813,7 @@ class MergeTurntableLoop:
             self._state_since_ns = time.monotonic_ns()
             self.step_guard = StepGuard()
             self._last_crane_rx_t = float('-inf')
-            self._cur_target_color = (self.order[0] if self.seq_mode
-                                      else self.target_color)
+            self._cur_target_color = self.order[0]
             self._reset_target()
             self._stream_reason = 'waiting target visible...'
             print(f'↺ 已重置，计数归零 [0/{self.total_count}]')
@@ -785,15 +826,9 @@ class MergeTurntableLoop:
                 self._on_crane_done()
 
     def run(self, keyboard=None):
-        if self.seq_mode:
-            seq_desc = ' -> '.join(
-                f'{COLOR_NAMES[c]}({c})->环{self.color_to_ring.get(c, "?")}'
-                for c in self.order)
-            mode_desc = f'顺序抓取 {self.total_count} 个: {seq_desc}'
-        else:
-            mode_desc = (f'单色抓取 {self.total_count} 个, 目标色: '
-                         f'{COLOR_NAMES[self.target_color]}'
-                         f'({self.target_color})')
+        mode_desc = ' -> '.join(
+            f'{COLOR_NAMES[color]}({color}) 入槽{slot}'
+            for slot, color in enumerate(self.order, 1))
         print(f'✅ 摄像头: {self.cam_idx} {self.width}x{self.height}')
         print(f'✅ YOLO ROI: y={self.roi_y}..{self.height}px, {mode_desc}')
         print(f'✅ 坐标原点: 相机主点 '
@@ -843,15 +878,6 @@ class MergeTurntableLoop:
                 self.reset_round()
             elif key in STEP_KEYS or key == ord('f'):
                 self.simulate_done()
-            elif ord('1') <= key <= ord('6') and not self.seq_mode:
-                with self._state_lock:
-                    color = key - ord('0')
-                    self.target_color = color
-                    if self.phase == PHASE_CRANE and not self._awaiting_grab_feedback:
-                        self._cur_target_color = color
-                        self._reset_target()
-                    label = '当前目标色' if self._cur_target_color == color else '下一目标色'
-                    print(f'🎯 {label}: {COLOR_NAMES[color]}({color})')
 
     def _render(self, display):
         if self.web is not None:
@@ -874,6 +900,7 @@ class MergeTurntableLoop:
         with self._state_lock:
             if self._closed:
                 return
+            self.cancel_verify()
             self._closed = True
             self._awaiting_grab_feedback = False
         self.stm32.on_rx_data = None
@@ -889,8 +916,6 @@ class MergeTurntableLoop:
 
 def main():
     args = parse_args(sys.argv[1:])
-    if not args.order and not args.manual_step:
-        raise SystemExit('独立运行请指定 --task、--seq 或 --order，例如 --seq 421+123')
 
     ros_pub = None
     enable_ros = (not args.no_ros) and (args.ros or ros_available())
@@ -916,7 +941,7 @@ def main():
             viewer = WebViewer('Merge Turntable Loop', port=args.web_port,
                                max_width=PREVIEW_WIDTH, save_raw=True)
             print(f'🌐 无桌面/浏览器模式: http://<本机IP>:{viewer.port}/ '
-                  f'(按钮代替 q/s/r/c/g/f/1-6)')
+                  f'(按钮代替 q/s/r/c/f)')
         tuner = MergeTurntableLoop(args, ros_pub=ros_pub)
         tuner.web = viewer
         tuner.show_window = (not args.no_window) and has_gui and not args.web

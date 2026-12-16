@@ -61,6 +61,7 @@ from agv_vision.mcu_heartbeat import HeartbeatTaskMixin, HEARTBEAT_DEFAULTS
 from agv_vision.screen_start import SCREEN_START_DEFAULTS, screen_start_qos, manual_start_control
 from agv_vision.qr_detector import QRDetector
 from agv_vision.material_detector import COLOR_NAMES
+from agv_vision.tasks.manual_step import RESTART_KEYS
 
 try:
     from agv_interfaces.msg import QRResult
@@ -76,6 +77,7 @@ STATE_GOTO_REPO1 = 'goto_repository_1'
 STATE_GOTO_REPO2 = 'goto_repository_2'
 STATE_GOTO_START = 'goto_start'
 STATE_ALL_DONE = 'all_done'
+RESTART_CHARS = tuple(map(chr, RESTART_KEYS))
 
 # 区域ID与中文名称定义
 ZONE_NAMES = {
@@ -197,6 +199,9 @@ class BridgeProtocol(VisionObservationMixin):
         self.preview_observations.append((payload, depth_mm, reference_px, queued))
         return queued
 
+    def grab_verify_send(self, *fields):
+        return self._send('GRAB_VERIFY ' + ' '.join(map(str, fields)))
+
     def vision_obs_send(self, seq, job, target_type, flags, label, x, y, yaw, station):
         return self._send(
             f'VISION_OBS {seq} {job} {target_type} {flags} {label} {x} {y} {yaw} {station}')
@@ -237,8 +242,13 @@ class StagePreview:
         display = frame.copy()
         scale = max(0.45, min(0.85, display.shape[1] / 1800))
         observations = self.protocol.preview_observations
+        if hasattr(self.flow, 'draw_verify_points'):
+            self.flow.draw_verify_points(display)
         if not observations:
-            self._draw_text(display, '0x35  WAITING FOR TARGET OBSERVATION', 24,
+            status = '0x35  WAITING FOR TARGET OBSERVATION'
+            if getattr(self.flow, '_verify_request', None) is not None:
+                status = f'0x37  VERIFY {self.flow._verify_reply or "checking"}'
+            self._draw_text(display, status, 24,
                             scale, (0, 220, 255))
         for row, (payload, depth, reference, queued) in enumerate(observations):
             seq, job, target_type, flags, label, x, y, yaw, _ = payload
@@ -315,7 +325,7 @@ class KeyboardListener:
                         time.sleep(0.1)
                         continue
                     key = line.rstrip('\r\n')
-                    self.callback(key if key in ('c', 'C', ' ') else 'enter')
+                    self.callback(key if key in ('c', 'C', ' ', *RESTART_CHARS) else 'enter')
                 except Exception:
                     break
             return
@@ -342,7 +352,7 @@ class KeyboardListener:
                     if ch == '\x03':  # Ctrl+C
                         os.kill(os.getpid(), signal.SIGINT)
                         break
-                    elif ch in ('\r', '\n', ' ', 'c', 'C', 'n', 'N'):
+                    elif ch in ('\r', '\n', ' ', 'c', 'C', 'n', 'N', *RESTART_CHARS):
                         self.callback(ch)
         except Exception as e:
             if self.running and self.logger:
@@ -439,7 +449,7 @@ class TaskManagerNodeManual(HeartbeatTaskMixin, Node):
         self.current_batch = 1
         self.batch1_colors, self.batch1_positions = [], []
         self.batch2_colors, self.batch2_positions = [], []
-        self.color_to_ring = {}
+        self.applied_task_code = None
 
         # 导航与按键相关状态
         self._car_reached = False
@@ -454,7 +464,6 @@ class TaskManagerNodeManual(HeartbeatTaskMixin, Node):
         self._last_connect_request = 0.0
         self._current_frame = None
         self._frame_number = self._consumed_frame = 0
-        self._first_round_colors, self._slot_colors = [], []
         self.flow, self.stage = None, None
         self._goto_qr_nav_sent = self._qr_arrived = self._qr_trigger_sent = False
         self._qr_search_moving = False
@@ -480,6 +489,8 @@ class TaskManagerNodeManual(HeartbeatTaskMixin, Node):
             self.sub_qr = None
             self.get_logger().warn('未找到 agv_interfaces.msg.QRResult，仅使用主摄像头本地扫码')
         self.sub_car_reached = self.create_subscription(Bool, '/serial_bridge/car_reached', self.car_reached_callback, 10)
+        self.sub_verify = self.create_subscription(
+            String, '/serial_bridge/grab_verify', self.grab_verify_callback, 10)
         self.sub_crane_done = self.create_subscription(Bool, '/serial_bridge/crane_done', self.crane_done_callback, 10)
         self.sub_bridge_status = self.create_subscription(String, '/serial_bridge/status', self._bridge_status_callback, 10)
         self.sub_mcu_task_state = self.create_subscription(
@@ -576,17 +587,23 @@ class TaskManagerNodeManual(HeartbeatTaskMixin, Node):
     # ---------------- 按键与话题回调 ----------------
 
     def _on_key_pressed(self, key, source='终端按键'):
-        if self.flow is not None and key in ('c', 'C', ' '):
-            self._request_job_step(source)
+        if key in RESTART_CHARS:
+            self._request_job_action('restart', source)
+        elif self.flow is not None and key in ('c', 'C', ' '):
+            self._request_job_action('step', source)
         else:
             self.trigger_manual_arrive(source=source)
 
-    def _request_job_step(self, source):
-        # 终端在独立线程读键，实际推进与 ROS 反馈、相机处理在同一执行线程。
+    def _request_job_action(self, action, source):
+        # 终端在独立线程读键，实际修改流程由 ROS 执行线程处理。
         flow = self.flow
-        if (flow is not None and self.stage and self.state != 'tested_error'
-                and self.protocol.is_connected):
-            self._manual_steps.append((flow, source))
+        if flow is None or not self.stage or self.state == 'tested_error':
+            return
+        if action == 'restart' and self.stage not in ('process', 'repository', 'stack'):
+            return
+        if action == 'step' and not self.protocol.is_connected:
+            return
+        self._manual_actions.append((flow, action, source))
 
     def _manual_arrive_topic_callback(self, msg):
         """ROS /task/manual_arrive 话题触发"""
@@ -614,8 +631,10 @@ class TaskManagerNodeManual(HeartbeatTaskMixin, Node):
         """ROS /task/cmd 话题字符串触发"""
         raw = msg.data.strip()
         cmd = raw.lower()
-        if self.flow is not None and cmd in ('step', 'next', 'c'):
-            self._request_job_step(f'/task/cmd {cmd}')
+        if cmd == 'restart':
+            self._request_job_action('restart', '/task/cmd restart')
+        elif self.flow is not None and cmd in ('step', 'next', 'c'):
+            self._request_job_action('step', f'/task/cmd {cmd}')
         elif cmd in ('next', 'arrive', 'reach', 'step', 'ok', 'go', '1'):
             self.trigger_manual_arrive(source=f"ROS指令 /task/cmd '{cmd}'")
         elif cmd in ('fallback', 'skip_qr', 'use_fixed') and self.state == STATE_GOTO_QR:
@@ -707,6 +726,8 @@ class TaskManagerNodeManual(HeartbeatTaskMixin, Node):
             if monitor is not None:
                 monitor.disconnect()
         if self._bridge_connected and not connected:
+            if getattr(self, 'stage', None) == 'turntable' and self.flow:
+                self.flow.cancel_verify()
             self._disconnected_at = time.monotonic()
         elif connected and self._disconnected_at is not None:
             paused = time.monotonic() - self._disconnected_at
@@ -738,6 +759,16 @@ class TaskManagerNodeManual(HeartbeatTaskMixin, Node):
             self.get_logger().warn(f'忽略无效 MCU 作业状态 {error}')
             return
         handler(state)
+
+    def grab_verify_callback(self, msg):
+        if self.stage != 'turntable' or self.flow is None or not self.protocol.is_connected:
+            return
+        try:
+            raw = bytes.fromhex(msg.data)
+        except ValueError:
+            return
+        if self.protocol.on_rx_data:
+            self.protocol.on_rx_data('grab_verify', raw)
 
     def crane_done_callback(self, msg):
         if not msg.data:
@@ -815,8 +846,6 @@ class TaskManagerNodeManual(HeartbeatTaskMixin, Node):
             setattr(self, name, list(parsed[name]))
         self.applied_task_code = parsed['code']
         self.current_batch = 1
-        self.color_to_ring = dict(zip(self.batch1_colors, self.batch1_positions))
-        self._first_round_colors, self._slot_colors = [], []
         return True
 
     def _send_qrcode_to_stm32(self, code):
@@ -863,7 +892,7 @@ class TaskManagerNodeManual(HeartbeatTaskMixin, Node):
             return False
 
         self._release_qr_scanner()
-        code = getattr(self, 'applied_task_code', text)
+        code = self.applied_task_code
         self._send_qrcode_to_stm32(code)
         self.get_logger().info(
             f'[{source}] 任务码解析成功: {code} | '
@@ -881,7 +910,7 @@ class TaskManagerNodeManual(HeartbeatTaskMixin, Node):
             self._publish_status('goto_qr: no QR, invalid fixed task_code: ' + str(self.task_code))
             return False
         self._release_qr_scanner()
-        code = getattr(self, 'applied_task_code', self.task_code)
+        code = self.applied_task_code
         self._send_qrcode_to_stm32(code)
         self.get_logger().info(f'[{source}] 已加载固定任务码: {code}')
         self._publish_status(f'goto_qr: using fallback {code}, navigating to material area')
@@ -966,16 +995,11 @@ class TaskManagerNodeManual(HeartbeatTaskMixin, Node):
 
         return False
 
-    def _get_batch_data(self):
-        """获取当前批次的颜色和位置列表"""
-        if self.current_batch == 1:
-            return self.batch1_colors, self.batch1_positions
-        else:
-            return self.batch2_colors, self.batch2_positions
-
     # ---------------- 各作业阶段启动与完成 ----------------
 
     def _start_stage(self, stage):
+        if not self.applied_task_code:
+            raise RuntimeError('启动工位前必须先加载有效的四组指令码')
         tt, proc, repo, stack = self.modules
         timeout = self.get_parameter('tested_action_timeout_sec').value
         model = self.get_parameter('tested_model_path').value
@@ -999,52 +1023,40 @@ class TaskManagerNodeManual(HeartbeatTaskMixin, Node):
         self.protocol.is_crane_done, self.protocol.on_rx_data = False, None
         self.protocol.on_mcu_state = self.protocol.on_crane_done = None
         self._manual_arrive_requested = False
-        self._manual_steps = deque(maxlen=1)
-        colors, positions = self._get_batch_data()
+        self._manual_actions = deque(maxlen=1)
         res = self.get_parameter('main_camera_res').value
         if res not in MAIN_CAMERA_SIZES:
             raise ValueError(f'main_camera_res 必须是 {tuple(MAIN_CAMERA_SIZES)}')
-        res_args = ['--res', str(res)]
+        task_args = ['--order', self.applied_task_code, '--res', str(res)]
+        if stage in ('turntable', 'process'):
+            task_args.extend(['--batch', str(self.current_batch)])
 
         if stage == 'turntable':
-            args = tt.parse_args(res_args)
-            args.order = list(colors)
-            # 按任务颜色顺序装入车槽1/2/3，粗加工按同一顺序逐项放置。
-            args.task_map = {color: slot for slot, color in enumerate(colors, 1)}
+            args = tt.parse_args(task_args)
             args.model = model
             self.flow = tt.MergeTurntableLoop(
                 args, self.flow_log, protocol=self.protocol, detector=detector)
         elif stage == 'process':
-            # 颜色与位置逐项对应，按指令码第2/4组的原始顺序放置。
-            args = proc.parse_args(['--colors', *map(str, colors),
-                                    '--positions', *map(str, positions),
-                                    '--grab-colors', *map(str, colors), *res_args])
+            args = proc.parse_args(task_args)
             args.model, args.timeout = model, timeout
             for name, value in getattr(self, 'ring_vision_config', {}).items():
                 setattr(args, name, value)
             self.flow = proc.RingPlaceGrabTest(args, self.flow_log, protocol=self.protocol)
             self.get_logger().info('粗加工模块: 按任务顺序观测物理环，抓回按任务颜色识别')
         elif stage == 'repository':
-            args = repo.parse_args(['--colors', *map(str, self.batch1_colors),
-                                    '--positions', *map(str, self.batch1_positions),
-                                    '--slot-colors', *map(str, self._slot_colors), *res_args])
+            args = repo.parse_args(task_args)
             args.timeout = timeout
             for name, value in getattr(self, 'ring_vision_config', {}).items():
                 setattr(args, name, value)
             self.flow = repo.RingPlaceTest(args, self.flow_log, protocol=self.protocol)
             self.get_logger().info('暂存模块: 环内印刷数字识别与缓存放置')
         elif stage == 'stack':
-            args = stack.parse_args([
-                '--first-round-colors', *map(str, self._first_round_colors),
-                '--first-round-positions', *map(str, (
-                    self.color_to_ring[color] for color in self._first_round_colors)),
-                '--slot-colors', *map(str, self._slot_colors), *res_args], integrated=True)
+            args = stack.parse_args(task_args, integrated=True)
             args.model, args.timeout = model, timeout
             roi = self.get_parameter('tested_stack_roi').value
             args.roi = scale_camera_roi(roi, MAIN_CAMERA_SIZES[res])
             for name, value in getattr(self, 'ring_vision_config', {}).items():
                 setattr(args, name, value)
-            args.ring_color_map = dict(getattr(self, 'color_to_ring', {}))
             self.flow = stack.StackPlaceTask(args, self.protocol, self.flow_log)
         else:
             raise ValueError('未知区域任务: ' + stage)
@@ -1058,18 +1070,13 @@ class TaskManagerNodeManual(HeartbeatTaskMixin, Node):
         self._consumed_frame = self._frame_number
         self.get_logger().info(f'===== 批次 {self.current_batch} 开始作业: {stage} '
                              f'(阶段创建 {time.monotonic() - stage_started:.3f}s) =====')
+        if stage in ('process', 'repository', 'stack'):
+            self.get_logger().info('按 r 重启当前视觉流程，也可向 /task/cmd 发送 restart')
         self._publish_status(f'{self.state}: starting, waiting next camera frame')
 
     def _finish_stage(self):
         stage = self.stage
-        if stage == 'turntable':
-            self._slot_colors = sorted(self.flow.order, key=self.flow.color_to_ring.__getitem__)
-        elif stage == 'process':
-            self._slot_colors = list(self.flow.grab_colors)
-            self.flow.close()
-        elif stage == 'repository':
-            self._first_round_colors = list(self.flow.placement_colors)
-            self.color_to_ring = dict(zip(self._first_round_colors, self.flow.ring_seq))
+        if stage in ('process', 'repository'):
             self.flow.close()
 
         self.get_logger().info(f'===== 批次 {self.current_batch} 作业完成: {stage} =====')
@@ -1093,9 +1100,19 @@ class TaskManagerNodeManual(HeartbeatTaskMixin, Node):
         self._send_navigate(zone)
 
     def _step_stage(self):
-        if self._manual_steps:
-            flow, source = self._manual_steps.popleft()
+        if self._manual_actions:
+            flow, action, source = self._manual_actions.popleft()
             if flow is self.flow and flow.phase not in ('round_done', 'done', 'DONE', 'ERROR'):
+                if action == 'restart':
+                    if self.stage == 'process':
+                        flow.restart(current_phase=True)
+                    else:
+                        flow.restart()
+                    self.protocol.preview_observations.clear()
+                    self._consumed_frame = self._frame_number
+                    self._display_frame_number = -1
+                    self._publish_status(f'{self.state}: [{source}] 视觉流程已重启，等待新画面')
+                    return
                 self.get_logger().info(f'[{source}] 手动推进 {self.state} / {flow.phase}')
                 flow.simulate_done()
         # 完成回调已推进最后一件，即使相机停帧也要结束本站。
@@ -1209,7 +1226,7 @@ class TaskManagerNodeManual(HeartbeatTaskMixin, Node):
             if not self._apply_task_code(self.task_code):
                 self.state = 'tested_error'
                 return
-            code = getattr(self, 'applied_task_code', self.task_code)
+            code = self.applied_task_code
             self._send_qrcode_to_stm32(code)
             self.get_logger().info(f'跳过二维码阶段, 直接加载固定任务码: {code}')
             self.state = STATE_GOTO_MATERIAL
@@ -1309,7 +1326,7 @@ class TaskManagerNodeManual(HeartbeatTaskMixin, Node):
         self.pub_status.publish(msg)
 
     def _refresh_preview(self):
-        """等待导航、串口或相机时也刷新画面和状态，窗口按键只确认导航到位。"""
+        """等待导航、串口或相机时也刷新画面和状态，并读取窗口按键。"""
         now = time.monotonic()
         if now - getattr(self, '_last_preview_at', float('-inf')) < 0.1:
             return
@@ -1380,7 +1397,7 @@ class TaskManagerNodeManual(HeartbeatTaskMixin, Node):
                 self._window_open = True
             cv2.imshow(self._window_name, display)
             key = cv2.waitKey(1) & 0xff
-            if key in (10, 13, 32, ord('c'), ord('C'), ord('n'), ord('N')):
+            if key in (10, 13, 32, ord('c'), ord('C'), ord('n'), ord('N'), *RESTART_KEYS):
                 self._on_key_pressed(chr(key), source='画面按键')
         except cv2.error as error:
             self.show_debug = False

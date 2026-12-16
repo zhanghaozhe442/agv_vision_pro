@@ -203,6 +203,27 @@ class SerialProtocolFrameTest(unittest.TestCase):
                     self.assertFalse(protocol.vision_obs_send(1, 1, target_type, 0, label, 0, 0))
         protocol._serial.write.assert_not_called()
 
+    def test_empty_observations_are_skipped_and_recovery_keeps_a_new_sequence(self):
+        protocol = self.protocol()
+        protocol._serial.write.side_effect = len
+        protocol.begin_vision_frame((640, 480), 255)
+        self.assertTrue(protocol.observe(5, 1, 4, 2, xy=(0, 0)))
+        for seq in range(256, 384):
+            protocol.begin_vision_frame((640, 480), seq)
+            self.assertIsNone(protocol.observe(5, 1, 4, 2))
+        self.assertFalse(protocol.vision_obs_send(127, 1, 4, 0, 2, 0, 0, 0, 5))
+        protocol.begin_vision_frame((640, 480), 384)
+        self.assertTrue(protocol.observe(5, 1, 4, 2, xy=(0, 0)))
+        packets = [call.args[0] for call in protocol._serial.write.call_args_list]
+        self.assertEqual([(packet[2], packet[4]) for packet in packets], [(255, 0x41), (0, 0x41)])
+
+    def test_bridge_grab_verify_result(self):
+        protocol = self.protocol()
+        protocol._serial.write.side_effect = len
+        node = SimpleNamespace(stm32=protocol, get_logger=Mock(return_value=Mock()))
+        SerialBridgeNode.cmd_callback(node, SimpleNamespace(data='GRAB_VERIFY 1 1 2 2 4 0'))
+        self.assertEqual(self.frame(protocol, 10, 0x37), bytes.fromhex('39 37 01 01 02 02 04 00 33 FF'))
+
     def test_bridge_sends_invisible_observation_with_target_label_and_zero_coordinates(self):
         protocol = self.protocol()
         protocol._serial.write.side_effect = len

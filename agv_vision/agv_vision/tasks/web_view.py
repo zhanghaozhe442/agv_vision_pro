@@ -76,20 +76,15 @@ _PAGE = """<!doctype html>
   __SPACE_BUTTON__
   <button onclick="press('g')">g 抓取</button>
   <button onclick="press('f')">f 推进</button>
-  <button onclick="press('1')">1</button>
-  <button onclick="press('2')">2</button>
-  <button onclick="press('3')">3</button>
-  <button onclick="press('4')">4</button>
-  <button onclick="press('5')">5</button>
-  <button onclick="press('6')">6</button>
   __SNAPSHOT_LINK__
 </div>
 <div class="hint">画面为实时 MJPEG。按钮等同于在脚本窗口按对应键。</div>
 <script>
 function press(k){fetch('/key?k='+encodeURIComponent(k)).catch(function(){});}
 document.addEventListener('keydown',function(e){
-  if(e.key.toLowerCase()==='c' && !e.repeat && !e.ctrlKey && !e.metaKey && !e.altKey){
-    press('c');
+  var key=e.key.toLowerCase();
+  if((key==='c' || (__RESTART_KEY__ && key==='r')) && !e.repeat && !e.ctrlKey && !e.metaKey && !e.altKey){
+    press(key);
   }
 });
 var saveRaw=document.getElementById('save-raw');
@@ -189,13 +184,14 @@ class WebViewer:
 
     def __init__(self, title='AGV Vision', host='0.0.0.0', port=8080,
                  quality=80, fps=20.0, *, show_space=True,
-                 max_width=1280, save_raw=False):
+                 max_width=1280, save_raw=False, restart_key=False):
         self.title = title
         self.quality = int(quality)
         self.fps = max(1.0, float(fps))
         self.show_space = show_space
         self.max_width = max_width
         self.save_raw = save_raw
+        self.restart_key = restart_key
         self.host = host
         self.port = int(port)
         self._cond = threading.Condition()
@@ -293,6 +289,7 @@ class WebViewer:
                 .replace('__SAVE_BUTTON__', save_button)
                 .replace('__SNAPSHOT_LINK__', snapshot_link)
                 .replace('__SPACE_BUTTON__', space_button if viewer.show_space else '')
+                .replace('__RESTART_KEY__', 'true' if viewer.restart_key else 'false')
                 .encode('utf-8'))
 
         class Handler(BaseHTTPRequestHandler):

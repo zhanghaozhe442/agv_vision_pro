@@ -45,36 +45,32 @@ class StackPlaceLogicTest(unittest.TestCase):
                     dict(color_id=color, conf=.99, box=(80, 80, 120, 120))]
                 other.material_detector.box_width_to_mm.return_value = (
                     x, -50., 375.) if x is not None else None
+                sent_before = len(self.frames(protocol, visible_only=False))
                 flow.step(candidates)
                 other.step_grab(image)
-                actual = self.payload(self.frames(protocol, visible_only=False)[-1])
+                frames = self.frames(protocol, visible_only=False)
                 if other.last_mm is None:
-                    self.assertFalse(actual[2] & 1, now)
+                    self.assertEqual(len(frames), sent_before, now)
                 else:
+                    self.assertEqual(len(frames), sent_before + 1, now)
+                    actual = self.payload(frames[-1])
                     self.assertTrue(actual[2] & 1, now)
                     self.assertEqual(actual[4:6], tuple(map(round, other.last_mm)), now)
 
-    def args(self, slots=(4, 1, 3), extra=()):
-        return parse_args([
-            '--dry-run', '--first-round-colors', '1', '3', '4',
-            '--first-round-positions', '1', '2', '3',
-            '--order-colors', '1', '3', '4',
-            '--slot-colors', *map(str, slots), *extra])
+    def args(self, slots=(4, 1, 3), extra=(), positions=(1, 2, 3)):
+        code = '134+' + ''.join(map(str, positions)) + '+' + ''.join(map(str, slots)) + '+123'
+        return parse_args(['--dry-run', '--order', code, *extra])
 
     def test_order_follows_first_round_physical_rings_instead_of_current_batch_slots(self):
-        args = parse_args(['--dry-run', '--first-round-colors', '1', '3', '4',
-                           '--first-round-positions', '3', '1', '2',
-                           '--slot-colors', '4', '1', '3'])
-        self.assertEqual(args.order_colors, [3, 4, 1])
+        flow, _ = self.flow(positions=(3, 1, 2))
+        self.assertEqual(flow.ring_colors, (3, 4, 1))
 
     def test_ring_order_and_matching_slot_for_all_base_and_car_layouts(self):
         for positions in permutations((1, 2, 3)):
             base_colors = dict(zip(positions, (1, 3, 4)))
             for slots in permutations((1, 3, 4)):
                 with self.subTest(positions=positions, slots=slots):
-                    flow, protocol = self.flow(slots, extra=(
-                        '--first-round-positions', *map(str, positions),
-                        '--order-colors', '4', '3', '1'))
+                    flow, protocol = self.flow(slots, positions=positions)
                     for ring in (1, 2, 3):
                         color = base_colors[ring]
                         slot = slots.index(color) + 1
@@ -111,25 +107,18 @@ class StackPlaceLogicTest(unittest.TestCase):
 
     def test_missing_or_invalid_base_ring_mapping_is_rejected(self):
         with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
-            parse_args(['--dry-run', '--first-round-colors', '1', '3', '4',
-                        '--slot-colors', '4', '1', '3'])
-        for mapping in ({}, {1: 1, 3: 1, 4: 3}, {1: 1, 3: 2, 2: 3}):
-            args = self.args()
-            args.ring_color_map = mapping
-            with self.subTest(mapping=mapping), self.assertRaises(ValueError):
-                StackPlaceFlow(args, DryRunProtocol(), emit=Mock())
-
-    def test_second_batch_order_rejects_repeated_or_unknown_task_color(self):
-        for order in (('1', '1', '4'), ('1', '3', '6')):
-            with self.subTest(order=order), contextlib.redirect_stderr(io.StringIO()):
+            parse_args(['--dry-run'])
+        for positions in ((), (1, 1, 3), (1, 2, 4)):
+            with self.subTest(positions=positions), contextlib.redirect_stderr(io.StringIO()):
                 with self.assertRaises(SystemExit):
-                    self.args(extra=('--order-colors', *order))
+                    self.args(positions=positions)
 
-    def flow(self, slots=(4, 1, 3), extra=(), *, confirm_frames=1, start_aligned=True):
+    def flow(self, slots=(4, 1, 3), extra=(), *, positions=(1, 2, 3),
+             confirm_frames=1, start_aligned=True):
         protocol = StackSTM32Protocol()
         protocol._connected = True
         protocol._serial = Mock(is_open=True, write=Mock(side_effect=len))
-        flow = StackPlaceFlow(self.args(slots, extra), protocol, emit=Mock())
+        flow = StackPlaceFlow(self.args(slots, extra, positions), protocol, emit=Mock())
         if start_aligned:
             flow.phase = 'SEND'
         if confirm_frames is not None:
@@ -207,22 +196,22 @@ class StackPlaceLogicTest(unittest.TestCase):
         self.assertTrue(self.frames(protocol, visible_only=False)[-1][4] & 1)
         self.assertIn('predict', flow.reason)
 
-    def test_0x35_uses_label_and_job_with_invisible_then_filtered_coordinates(self):
+    def test_0x35_uses_label_and_job_after_coordinate_confirmation(self):
         flow, protocol = self.flow(confirm_frames=None)
         flow.step(self.candidate(), frame_seq=255)
         self.assertEqual(flow.phase, 'SEND')
+        self.assertFalse(self.frames(protocol, visible_only=False))
         flow.step(self.candidate(), {'ring_count': 2, 'yaw_angle': 179.}, frame_seq=256)
         flow.step([(dict(color_id=1, cx=100., cy=100.), (22., -50., 375.))],
                   {'ring_count': 2, 'yaw_angle': -179.}, frame_seq=257)
         flow.step([], frame_seq=258)
-        first, confirmed, updated, missed = self.frames(protocol, visible_only=False)
-        for frame in (first, confirmed, updated, missed):
+        confirmed, updated, missed = self.frames(protocol, visible_only=False)
+        for frame in (confirmed, updated, missed):
             self.assertEqual((len(frame), frame[1], frame[-1]), (16, 0x35, 0xFF))
             checksum = 0
             for value in frame[1:-2]:
                 checksum ^= value
             self.assertEqual(frame[-2], checksum)
-        self.assertEqual(self.payload(first), (255, 1, 0x40, 2, 0, 0, 0, 5, 0))
         self.assertEqual(self.payload(confirmed), (0, 1, 0x41, 2, 12, -50, 17900, 5, 0))
         self.assertTrue(12 < self.payload(updated)[4] < 22)
         self.assertTrue(17900 < abs(self.payload(updated)[6]) <= 18000)
@@ -257,18 +246,18 @@ class StackPlaceLogicTest(unittest.TestCase):
         self.assertTrue(self.frames(protocol, visible_only=False)[-1][4] & 1)
         flow.clock.return_value = 10.51
         flow.step([])
-        self.assertFalse(self.frames(protocol, visible_only=False)[-1][4] & 1)
+        self.assertEqual(len(self.frames(protocol, visible_only=False)), 2)
         flow.step(self.candidate(color=3))
         protocol.on_mcu_state(McuState(8, 5, 1, 1, 0, 0, 0, 0, 0))
         flow.step([])
         self.assertEqual(flow.phase, 'SEND')
-        self.assertFalse(self.frames(protocol, visible_only=False)[-1][4] & 1)
+        self.assertEqual(len(self.frames(protocol, visible_only=False)), 3)
         flow.step(self.candidate())
         protocol.is_crane_done = True
         flow.step([])
         flow.step([])
         self.assertEqual(flow.index, 1)
-        self.assertFalse(self.frames(protocol, visible_only=False)[-1][4] & 1)
+        self.assertEqual(len(self.frames(protocol, visible_only=False)), 4)
 
     def test_same_color_ambiguity_stops_prediction(self):
         flow, protocol = self.flow()
@@ -331,12 +320,10 @@ class StackPlaceLogicTest(unittest.TestCase):
         self.assertIn('DRY RX crane_done(0x43) simulated', logs)
 
     def test_missing_or_inconsistent_slot_colors_are_rejected(self):
-        base = ['--dry-run', '--first-round-colors', '1', '3', '4',
-                '--first-round-positions', '1', '2', '3']
         for slots in ([], ['1', '1', '3'], ['1', '2', '3']):
             with self.subTest(slots=slots), contextlib.redirect_stderr(io.StringIO()):
                 with self.assertRaises(SystemExit) as error:
-                    parse_args(base + (['--slot-colors', *slots] if slots else []))
+                    self.args(slots=slots)
                 self.assertEqual(error.exception.code, 2)
         self.assertTrue(parse_args(['--preview-only']).preview_only)
 

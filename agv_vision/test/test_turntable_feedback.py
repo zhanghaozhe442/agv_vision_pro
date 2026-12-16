@@ -26,7 +26,7 @@ class TurntableFeedbackTests(unittest.TestCase):
         self.protocol = STM32Protocol()
         self.protocol._connected = True
         self.protocol._serial = Mock(is_open=True, write=Mock(side_effect=len))
-        args = turntable.parse_args(['--seq', '421+123', '--no-ros'])
+        args = turntable.parse_args(['--order', '421+123+124+321', '--no-ros'])
         with patch.object(turntable, 'YoloDetector'), patch.object(
                 turntable, 'open_camera', side_effect=AssertionError('不能打开相机')):
             self.flow = turntable.MergeTurntableLoop(args, protocol=self.protocol)
@@ -75,6 +75,78 @@ class TurntableFeedbackTests(unittest.TestCase):
         with patch.object(turntable.time, 'monotonic', return_value=when):
             self.protocol._rx_loop()
 
+    def verify_request(self, seq=1):
+        raw = bytes([0x2C, seq, 1, 1, 1, 4, 0])
+        self.protocol._parse_rx_buffer(bytearray([0x39, *raw, self.protocol._calc_xor(raw), 255]))
+
+    def prepare_verify(self):
+        self.flow.verify_points = [[10, 10], [20, 20], [30, 30]]
+        self.flow.verify_size = [self.flow.width, self.flow.height]
+        self.flow.verify_required = True
+        self.arm_current_target()
+        self.frame = np.zeros((self.flow.height, self.flow.width, 3), np.uint8)
+        self.protocol._serial.write.reset_mock()
+
+    def test_verify_any_point_including_edges_and_duplicate_requests(self):
+        self.prepare_verify()
+        self.receive(1)
+        self.assertEqual(self.flow.done_count, 0)
+        for seq, n in enumerate((10, 20, 30), 1):
+            self.flow.detector.detect_all.return_value = [
+                dict(color_id=4, box=(n, n, n+2, n+2)),
+                dict(color_id=2, box=(8, 8, 12, 12))]
+            self.verify_request(seq)
+            self.flow.step_frame(self.frame)
+            self.assertEqual(self.flow._verify_reply, (4, 0))
+        self.assertEqual(self.protocol._serial.write.call_count, 3)
+        self.verify_request(3)
+        self.protocol._serial.write.assert_called_with(bytes.fromhex('39 37 03 01 01 01 04 00 31 FF'))
+        self.protocol._parse_rx_buffer(bytearray(self.protocol.RESP_CRANE_DONE * 2))
+        self.assertEqual(self.flow.done_count, 1)
+        self.assertFalse(self.flow._verified)
+
+    def test_verify_absent_ignores_other_colors_and_boxes_outside_points(self):
+        self.prepare_verify()
+        for seq, materials in enumerate((
+                [], [dict(color_id=4, box=(11, 11, 19, 19))],
+                [dict(color_id=2, box=(0, 0, 40, 40))]), 1):
+            self.verify_request(seq)
+            self.flow.detector.detect_all.return_value = materials
+            self.flow.step_frame(self.frame, self.protocol.frame_seq)
+            self.assertIsNone(self.flow._verify_reply)
+            self.flow.step_frame(self.frame)
+            self.assertEqual(self.flow._verify_reply, (0, 1))
+            self.receive(2)
+            self.assertEqual(self.flow.done_count, 0)
+
+    def test_verify_prints_all_points_and_result(self):
+        self.prepare_verify()
+        self.flow.detector.detect_all.return_value = [
+            dict(color_id=color, box=(n-2, n-2, n+2, n+2))
+            for color, n in [(4, 10), (2, 20), (1, 30)]]
+        self.verify_request()
+        self.flow.step_frame(self.frame)
+        self.verify_request(2)
+        self.flow.detector.detect_all.return_value = []
+        self.flow.step_frame(self.frame)
+        log = self.output.getvalue()
+        for text in ('收到请求 0x2C', '点1(10,10)=绿，点2(20,20)=黄，点3(30,30)=红',
+                     '抓取成功', '点1(10,10)=未检出', '抓取失败', 'result=01'):
+            self.assertIn(text, log)
+
+    def test_verify_missing_points_and_no_frame(self):
+        self.prepare_verify()
+        points = self.flow.verify_points
+        self.flow.verify_points = [None] * 3
+        self.verify_request()
+        self.assertEqual(self.flow._verify_reply, (0, 4))
+        self.flow.verify_points = points
+        self.verify_request(2)
+        self.flow._expire_verify(self.flow._verify_request)
+        self.assertEqual(self.flow._verify_reply, (0, 4))
+        self.receive(2)
+        self.assertEqual(self.flow.done_count, 0)
+
     def test_three_wire_feedbacks_advance_the_three_colors_in_order(self):
         for index, next_color in enumerate((2, 1, 1)):
             self.arm_current_target()
@@ -110,17 +182,16 @@ class TurntableFeedbackTests(unittest.TestCase):
         self.assertEqual(self.flow.done_count, 0)
         self.assertEqual(self.flow.phase, turntable.PHASE_CRANE)
 
-    def test_streams_raw_moving_target_and_reports_a_missing_frame(self):
+    def test_streams_raw_moving_target_and_skips_a_missing_frame(self):
         self.flow.detector.detect_all.side_effect = [
             self.materials_around(x, 130)[:1] for x in (60, 70, 80)
         ] + [[], self.materials_around(95, 130)[:1]]
         for _ in range(5):
             self.flow.step_frame(self.frame)
-        first, confirmed, moved, missed, recovered = self.observations()
-        self.assertEqual(first[1:8], (1, 0x10, 1, 0, 0, 0, 1))
+        confirmed, moved, recovered = self.observations()
+        self.assertEqual([o[0] for o in (confirmed, moved, recovered)], [2, 3, 5])
         self.assertEqual(confirmed[1:8], (1, 0x11, 1, 80, 130, 0, 1))
         self.assertEqual(moved[4:6], (90, 130))
-        self.assertEqual(missed[1:8], (1, 0x10, 1, 0, 0, 0, 1))
         self.assertEqual(recovered[2:6], (0x11, 1, 105, 130))
 
     def test_material_coordinates_project_back_to_box_center(self):
@@ -133,8 +204,8 @@ class TurntableFeedbackTests(unittest.TestCase):
         self.assertLess(xyz[1], 0)
         self.assertEqual(self.flow._mm_to_pixel(*xyz), (u, v))
 
-    def test_single_color_mode_does_not_send_another_colors_coordinates(self):
-        args = turntable.parse_args(['--color', '3', '--no-ros'])
+    def test_other_colors_are_ignored_while_waiting_for_first_target(self):
+        args = turntable.parse_args(['--order', '312+123+123+321', '--no-ros'])
         self.flow = turntable.MergeTurntableLoop(args, protocol=self.protocol,
                                                  detector=self.flow.detector)
         self.flow.detector.detect_all.return_value = [dict(
@@ -145,13 +216,13 @@ class TurntableFeedbackTests(unittest.TestCase):
         self.flow.step_frame(self.frame)
         self.flow.step_frame(self.frame)
         self.assertEqual([entry[2:6] for entry in self.observations()],
-                         [(0x10, 1, 0, 0), (0x10, 1, 0, 0), (0x11, 1, 80, 130)])
+                         [(0x11, 1, 80, 130)])
 
     def test_order_assigns_slots_in_sequence(self):
-        args = turntable.parse_args(['--order', '1 5 6', '--no-ros'])
+        args = turntable.parse_args(['--order', '156+321+651+123', '--no-ros'])
         flow = turntable.MergeTurntableLoop(args, protocol=self.protocol, detector=self.flow.detector)
         self.addCleanup(flow.close)
-        self.assertEqual([flow.color_to_ring[color] for color in args.order], [1, 2, 3])
+        self.assertEqual(flow.order, [1, 5, 6])
 
     def test_failed_coordinate_write_does_not_arm_completion(self):
         with patch.object(self.protocol, 'vision_obs_send', return_value=False):
@@ -166,14 +237,14 @@ class TurntableFeedbackTests(unittest.TestCase):
         for seq in range(253, 259):
             self.flow.step_frame(self.frame, seq)
         observations = self.observations()
-        self.assertEqual([o[0] for o in observations], [253, 254, 255, 0, 1, 2])
+        self.assertEqual([o[0] for o in observations], [254, 255, 0, 1, 2])
         self.assertTrue(all(o[2] >> 4 == 1 for o in observations))
         self.assertEqual(observations[-1], (2, 1, 0x11, 1, 70, 130, 0, 1, 0))
         self.assertEqual(self.flow.detector.box_width_to_mm.call_count, 6)
         self.flow.draw(self.frame)
 
     def test_missing_after_fast_motion_never_extrapolates_even_with_old_options(self):
-        args = turntable.parse_args(['--seq', '421+123', '--smooth-alpha', '0.4',
+        args = turntable.parse_args(['--order', '421+123+124+321', '--smooth-alpha', '0.4',
                                      '--stable-frames', '3', '--no-ros'])
         flow = turntable.MergeTurntableLoop(args, protocol=self.protocol, detector=self.flow.detector)
         self.addCleanup(flow.close)
@@ -184,8 +255,7 @@ class TurntableFeedbackTests(unittest.TestCase):
             for _ in range(7):
                 flow.step_frame(self.frame)
                 clock.return_value += .04
-        self.assertEqual([o[4] for o in self.observations()], [0, 80, 90, 100, 110, 100, 0])
-        self.assertEqual(self.observations()[-1][1:8], (1, 0x10, 1, 0, 0, 0, 1))
+        self.assertEqual([o[4] for o in self.observations()], [80, 90, 100, 110, 100])
         self.assertIsNone(flow.last_mm)
 
     def test_duplicate_burst_and_debounce_cannot_complete_next_color(self):
@@ -208,10 +278,10 @@ class TurntableFeedbackTests(unittest.TestCase):
         self.assertEqual(self.flow.done_count, 2)
 
     def test_four_group_task_maps_selected_batch_to_ordered_slots(self):
-        args = turntable.parse_args(['--task', '412+321+214+312', '--batch', '2'])
-        self.assertEqual((args.order, args.task_map), ([2, 1, 4], {2: 1, 1: 2, 4: 3}))
+        args = turntable.parse_args(['--order', '412+321+214+312', '--batch', '2'])
+        self.assertEqual((args.order, args.colors), ('412+321+214+312', [2, 1, 4]))
         with self.assertRaises(SystemExit), contextlib.redirect_stderr(io.StringIO()):
-            turntable.parse_args(['--seq', '421+312'])
+            turntable.parse_args(['--order', '421+312'])
 
     def test_flag_only_feedback_uses_the_same_consumption_guard(self):
         self.arm_current_target()
@@ -283,7 +353,7 @@ class TurntableShutdownTests(unittest.TestCase):
         self.assertEqual(events, ['stop', 'join', 'node', 'context'])
 
     def test_keyboard_interrupt_still_closes_tuner(self):
-        args = turntable.parse_args(['--seq', '421+123', '--no-ros', '--web-port', '0'])
+        args = turntable.parse_args(['--order', '421+123+124+321', '--no-ros', '--web-port', '0'])
         tuner = Mock(run=Mock(side_effect=KeyboardInterrupt))
         with patch.object(turntable, 'parse_args', return_value=args), \
                 patch.object(turntable, 'MergeTurntableLoop', return_value=tuner), \

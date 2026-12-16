@@ -48,6 +48,7 @@ class WeChatQRTests(unittest.TestCase):
         det.wechat_detector.detectAndDecode.return_value = (('412+321+214+312',), [])
 
         frame = np.zeros((120, 120, 3), dtype=np.uint8)
+        det._next_standard -= 0.5  # 到达原版解码时间点
         ok, data = det.process_frame(frame)
 
         self.assertTrue(ok)
@@ -61,6 +62,7 @@ class WeChatQRTests(unittest.TestCase):
         self.assertFalse(det.is_timeout)
         det.wechat_detector = MagicMock()
         det.wechat_detector.detectAndDecode.return_value = (('412+321+214+312',), [])
+        det._next_standard -= 0.5  # 到达原版解码时间点
         ok, data = det.process_frame(np.zeros((60, 60, 3), dtype=np.uint8))
         self.assertTrue(ok)
         self.assertEqual(data, '412+321+214+312')
@@ -76,6 +78,9 @@ def run_image_test(image_path: str):
     det.start_scan()
     t0 = time.perf_counter()
     ok, data = det.process_frame(img)
+    if not ok and det.is_scanning:
+        time.sleep(0.5)
+        ok, data = det.process_frame(img)
     dt_ms = (time.perf_counter() - t0) * 1000.0
     parsed = QRDetector.parse_qr_data(data) if data else None
     print(f'耗时: {dt_ms:.1f} ms | 识别={ok} | 内容={data} | 任务码解析={parsed}')
@@ -107,14 +112,79 @@ def _open_camera(camera_idx: int, width: int = 640, height: int = 480, fps: int 
     return None
 
 
-def run_camera_test(camera_idx: int):
+class OriginalQRDetector(QRDetector):
+    """复现实测脚本原来的解码和确认顺序，仅用于对照。"""
+
+    def process_frame(self, frame):
+        if not self.is_scanning or self.is_timeout:
+            self.stop_scan()
+            return False, None
+        idx = self._frame_idx
+        self._frame_idx += 1
+        data = self._decode_standard(frame, idx, time.monotonic() - self._scan_start_time)
+        if data:
+            return self._confirm(data), data
+        self._recent_results.append(None)
+        return False, None
+
+
+class Comparison:
+    def __init__(self):
+        # 两个实例独立缓存，关闭主动调曝光，避免改动对方的输入。
+        self.detectors = {
+            name: cls(timeout_sec=0, min_consecutive=2, confirm_window=5,
+                      enable_hw_antiglare=False)
+            for name, cls in [('OLD', OriginalQRDetector), ('NEW', QRDetector)]
+        }
+        self.reset()
+
+    def reset(self):
+        self.results = {}
+        self.cost = dict.fromkeys(self.detectors, 0.)
+        self.frames = 0
+        for detector in self.detectors.values():
+            detector.start_scan()
+        self.start = None
+
+    def step(self, frame):
+        now = time.perf_counter()
+        if self.start is None:
+            self.start = now
+        self.frames += 1
+        lines = []
+        for name, detector in self.detectors.items():
+            if name in self.results:
+                lines.append(self.results[name])
+                continue
+            if now - self.start >= 6:
+                line = f'{name} TIMEOUT 6s ({self.frames-1} frames)'
+                done = True
+            else:
+                before = time.perf_counter()
+                done, code = detector.process_frame(frame)
+                self.cost[name] += (time.perf_counter() - before) * 1000
+                status = 'OK' if done else ('CANDIDATE' if code else 'SCAN')
+                src = detector.last_source or ('standard' if code else '')
+                line = (f'{name} #{self.frames} {status} {code or ""} {src} '
+                        f'{self.cost[name]/self.frames:.1f}ms/frame')
+            if done:
+                self.results[name] = line
+                print(line, flush=True)
+            lines.append(line)
+        return lines
+
+
+def run_camera_test(camera_idx: int, mode='new'):
     cap = _open_camera(camera_idx)
     if cap is None:
         print(f'无法打开或读取 /dev/video{camera_idx}，请检查设备编号（可用 ls /dev/video* 查看）')
         return 1
 
-    det = QRDetector(timeout_sec=0.0, min_consecutive=2, confirm_window=5)
-    det.start_scan()
+    comparison = Comparison() if mode == 'compare' else None
+    if comparison is None:
+        cls = OriginalQRDetector if mode == 'old' else QRDetector
+        det = cls(timeout_sec=0.0, min_consecutive=2, confirm_window=5)
+        det.start_scan()
     print('按 q 退出，按 r 重置扫码状态')
     cv2.namedWindow('WeChatQR Test', cv2.WINDOW_NORMAL)
 
@@ -137,23 +207,34 @@ def run_camera_test(camera_idx: int):
                 black_warned = True
                 print('警告: 摄像头返回全黑帧 (max=0)，请检查笔记本物理摄像头开关/镜头遮挡/相机权限或换用 --camera 1/2')
 
-            if not det.is_scanning:
-                det.start_scan()
-            t0 = time.perf_counter()
-            ok, data = det.process_frame(frame)
-            dt_ms = (time.perf_counter() - t0) * 1000.0
+            if comparison:
+                lines = comparison.step(frame)
+                scale = min(.65, frame.shape[1] / 1250)
+                for i, line in enumerate(lines):
+                    cv2.putText(frame, line, (5, 24 + 28*i), cv2.FONT_HERSHEY_SIMPLEX,
+                                scale, (0, 255, 0) if ' OK ' in line else (0, 220, 255), 1)
+                cv2.imshow('WeChatQR Test', frame)
+            else:
+                if not det.is_scanning:
+                    det.start_scan()
+                t0 = time.perf_counter()
+                ok, data = det.process_frame(frame)
+                dt_ms = (time.perf_counter() - t0) * 1000.0
 
-            label = f'{dt_ms:.1f}ms | ' + (f'OK: {data}' if ok else (f'CANDIDATE: {data}' if data else 'SCANNING...'))
-            cv2.putText(frame, label, (10, 30), cv2.FONT_HERSHEY_SIMPLEX, 0.7, (0, 255, 0) if ok else (0, 220, 255), 2)
-            cv2.imshow('WeChatQR Test', frame)
-            if ok:
-                print(f'[{dt_ms:.1f} ms] 扫码成功: {data} | 解析: {QRDetector.parse_qr_data(data)}')
+                label = f'{mode} {det.last_source or ""} {dt_ms:.1f}ms | ' + (f'OK: {data}' if ok else (f'CANDIDATE: {data}' if data else 'SCANNING...'))
+                cv2.putText(frame, label, (10, 30), cv2.FONT_HERSHEY_SIMPLEX, 0.7, (0, 255, 0) if ok else (0, 220, 255), 2)
+                cv2.imshow('WeChatQR Test', frame)
+                if ok:
+                    print(f'[{dt_ms:.1f} ms] 扫码成功: {data} | 解析: {QRDetector.parse_qr_data(data)}')
 
             key = cv2.waitKey(1) & 0xFF
             if key == ord('q'):
                 break
             if key == ord('r'):
-                det.start_scan()
+                if comparison:
+                    comparison.reset()
+                else:
+                    det.start_scan()
     finally:
         cap.release()
         cv2.destroyAllWindows()
@@ -164,11 +245,13 @@ if __name__ == '__main__':
     parser = argparse.ArgumentParser(description='WeChatQRCode 测试脚本')
     parser.add_argument('--image', type=str, default=None, help='测试单张二维码图片路径')
     parser.add_argument('--camera', type=int, default=None, help='实时摄像头索引，例如 0')
+    parser.add_argument('--mode', choices=('old', 'new', 'compare'), default='new',
+                        help='摄像头模式：原逻辑、新版、同帧对比（6秒一轮，r重测）')
     args, remaining = parser.parse_known_args()
 
     if args.image is not None:
         sys.exit(run_image_test(args.image))
     if args.camera is not None:
-        sys.exit(run_camera_test(args.camera))
+        sys.exit(run_camera_test(args.camera, args.mode))
 
     unittest.main(argv=[sys.argv[0], *remaining])

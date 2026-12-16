@@ -178,13 +178,17 @@ class VisionObservationMixin:
 
     frame_seq = 0
     frame_size = (0, 0)
+    _last_observation_seq = None
+    _frame_observation_seq = None
 
     def begin_vision_frame(self, size, sequence=None):
         self.frame_size = size
+        self._frame_observation_seq = None
         self.frame_seq = (self.frame_seq + 1 if sequence is None else sequence) & 0xFF
 
     def observe(self, station, job, target_type, label, xy=None, yaw_deg=0.0, *,
                 box=None, matches=1, roi=None, depth_mm=None, reference_px=None):
+        """返回 None 表示跳过空观测，布尔值表示实际发送结果。"""
         flags = int(xy is not None)
         left, top, width, height = roi or (0, 0, *self.frame_size)
         if box is not None and len(box) == 4 and width and height:
@@ -193,6 +197,8 @@ class VisionObservationMixin:
                 flags |= 0x02
         if matches > 1:
             flags |= 0x04
+        if flags == 0:
+            return None
         if xy is None:
             x, y, yaw = 0, 0, 0
         else:
@@ -204,8 +210,18 @@ class VisionObservationMixin:
                 if wrapped_yaw == -180.0 and yaw_deg > 0:
                     wrapped_yaw = 180.0
                 yaw = max(-18000, min(18000, round(wrapped_yaw * 100)))
-        payload = (self.frame_seq, job, target_type, flags, label, x, y, yaw, station)
-        return self._send_vision_observation(payload, depth_mm, reference_px)
+        seq = self._frame_observation_seq
+        if seq is None:
+            seq = self.frame_seq
+            last_seq = self._last_observation_seq
+            # 跳过空帧后的序号仍需落在下位机的半周期去重窗口内。
+            if last_seq is not None and not 1 <= ((seq - last_seq) & 0xFF) <= 127:
+                seq = (last_seq + 1) & 0xFF
+        payload = (seq, job, target_type, flags, label, x, y, yaw, station)
+        sent = self._send_vision_observation(payload, depth_mm, reference_px)
+        if sent:
+            self._last_observation_seq = self._frame_observation_seq = seq
+        return sent
 
     def _send_vision_observation(self, payload, depth_mm, reference_px):
         return self.vision_obs_send(*payload)
@@ -232,6 +248,7 @@ class STM32Protocol(VisionObservationMixin, RingShiftProtocolMixin):
     CMD_MOVE_REL = 0x22
     CMD_RING_SHIFT = 0x23
     RESP_RING_SHIFT_STATUS = 0x24
+    RESP_GRAB_VERIFY = 0x2C
     RESP_MCU_HEARTBEAT = 0x25
     RESP_POSE = 0x28
     RESP_MCU_STATE = 0x29
@@ -253,6 +270,7 @@ class STM32Protocol(VisionObservationMixin, RingShiftProtocolMixin):
     # 下位机 -> 上位机 定长帧长度表 (含帧头0x39、功能码、载荷、XOR、帧尾0xFF)
     RX_FRAME_LENGTHS = {
         RESP_RING_SHIFT_STATUS: 10,
+        RESP_GRAB_VERIFY: 10,
         RESP_MCU_HEARTBEAT: 10,
         RESP_POSE: 14,
         RESP_MCU_STATE: 14,
@@ -397,6 +415,11 @@ class STM32Protocol(VisionObservationMixin, RingShiftProtocolMixin):
                 frame = bytes(buffer[:frame_len])
                 func_code = frame[1]
                 try:
+                    if func_code == self.RESP_GRAB_VERIFY:
+                        _validate_rx_frame(frame, func_code, frame_len)
+                        del buffer[:frame_len]
+                        self._notify_rx('grab_verify', frame)
+                        continue
                     if func_code == self.RESP_MCU_HEARTBEAT:
                         heartbeat = decode_heartbeat(frame)
                         del buffer[:frame_len]
@@ -539,6 +562,10 @@ class STM32Protocol(VisionObservationMixin, RingShiftProtocolMixin):
                 self._connected = False
                 return False
 
+    def grab_verify_send(self, seq, batch, job, slot, seen, result):
+        return self._send_frame(0x37, bytes((seq, batch, job, slot, seen, result)),
+                                require_full_write=True)
+
     def _send_raw(self, data):
         """
         发送原始数据 (不经过帧封装, 仅保留作兼容)
@@ -637,7 +664,7 @@ class STM32Protocol(VisionObservationMixin, RingShiftProtocolMixin):
         fields = (seq, job, target_type, flags, label, x_mm, y_mm, yaw_cdeg, station)
         if any(type(value) is not int for value in fields):
             return False
-        if not (0 <= seq <= 255 and 0 <= job <= 3 and 0 <= station <= 5 and 0 <= flags <= 7):
+        if not (0 <= seq <= 255 and 0 <= job <= 3 and 0 <= station <= 5 and 1 <= flags <= 7):
             return False
         target_ids = range(1, 4)
         labels = {1: target_ids, 2: target_ids, 3: target_ids, 4: target_ids, 6: (0,)}

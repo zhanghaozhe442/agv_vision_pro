@@ -80,6 +80,7 @@ class SerialBridgeNode(ImuSerialMixin, Node):
         self.pub_status = self.create_publisher(String, '/serial_bridge/status', 10)
         self.pub_car_reached = self.create_publisher(Bool, '/serial_bridge/car_reached', 10)
         self.pub_rotate_reached = self.create_publisher(Bool, '/serial_bridge/rotate_reached', 10)
+        self.pub_verify = self.create_publisher(String, '/serial_bridge/grab_verify', 10)
         self.pub_crane_done = self.create_publisher(Bool, '/serial_bridge/crane_done', 10)
         self.pub_rx = self.create_publisher(String, '/serial_bridge/rx', 20)
         self.pub_mcu_heartbeat = self.create_publisher(String, '/serial_bridge/mcu_heartbeat', 10)
@@ -148,7 +149,7 @@ class SerialBridgeNode(ImuSerialMixin, Node):
         cmd = parts[0].upper()
         expected = {
             'MOVE_ABS': (2, 4), 'MOVE_REL': (4,), 'ROTATE': (3,),
-            'VISION_OBS': (10,),
+            'VISION_OBS': (10,), 'GRAB_VERIFY': (7,),
             'SELECT_RING': (2,), 'LED': (1, 2), 'CLEAR_GYRO': (1,),
             'POS_CALI': (3,), 'CIRCLE_CENTRE': (3, 4, 5), 'RAWDATA': (3, 4, 5),
             'CRANE_EXECUTE': (2, 3), 'QRCODE': (2,), 'CONNECT': (1,), 'DISCONNECT': (1,),
@@ -206,6 +207,9 @@ class SerialBridgeNode(ImuSerialMixin, Node):
                 self.stm32.car_move_rel(x, y, t)
                 self.get_logger().info(f'相对移动: ({x}, {y}) 时间={t}')
 
+            elif cmd == 'GRAB_VERIFY' and len(parts) == 7:
+                if not self.stm32.grab_verify_send(*map(int, parts[1:])):
+                    self.get_logger().warn('0x37 复核结果发送失败')
             elif cmd == 'VISION_OBS':
                 if not self.stm32.vision_obs_send(*map(int, parts[1:])):
                     self.get_logger().warn(f'0x35 观测未发送: {msg.data}', throttle_duration_sec=1.0)
@@ -310,6 +314,8 @@ class SerialBridgeNode(ImuSerialMixin, Node):
 
     def _on_rx_data(self, name, raw):
         """将下位机回传的原始串口字节发布到 ROS 话题。"""
+        if name == 'grab_verify':
+            self.pub_verify.publish(String(data=bytes(raw).hex()))
         pub_rx = getattr(self, 'pub_rx', None)
         if pub_rx is not None:
             hex_str = ' '.join(f'{b:02X}' for b in raw)

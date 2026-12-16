@@ -62,6 +62,9 @@ ring_place_grab:
   DEADZONE: [10.0, 10.0]             # 2 号参考目标对中死区全宽、全高 (每轴 ±5 px)
 
 turntable_vision:
+  # 主相机原图三个 [x,y]，左上为 [0,0]。填入后强制复核，三个点必须全部有效。
+  verify_points: [null, null, null]
+  verify_size: [1920, 1080]            # 填点时的原图宽高，不自动缩放
   roi: [0, 0, 1920, 1080]                # 转盘 YOLO ROI [x, y, w, h]，像素基准见 camera.roi_reference_res
 
 detection_filter:

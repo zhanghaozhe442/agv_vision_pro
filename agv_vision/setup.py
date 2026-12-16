@@ -28,7 +28,7 @@ setup(
     name=package_name,
     version='1.0.0',
     packages=find_packages(exclude=('test', 'test.*')),
-    package_data={package_name: ['web_preview.html'],
+    package_data={package_name: ['web_preview.html', 'task_qr_basis.npz'],
                   'agv_vision.tasks': ['data/close_range_finetune/best_close_range_v2.engine']},
     data_files=data_files,
     install_requires=['setuptools'],

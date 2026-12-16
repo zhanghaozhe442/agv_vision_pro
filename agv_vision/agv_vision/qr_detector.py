@@ -32,6 +32,9 @@ except ImportError:  # pragma: no cover - optional in environments without zbar
     _PYZBAR_QR_SYMBOLS = None
 
 from agv_vision.task_code import parse_task_code
+from agv_vision.task_qr_match import match_task_qr, preload_templates
+
+_STANDARD_INTERVAL = 0.5
 
 from agv_vision.paths import package_share
 _DEFAULT_WECHAT_MODEL_DIR = package_share() / 'models/wechat_qrcode'
@@ -173,6 +176,7 @@ class QRDetector:
         :param camera_device: 可选 V4L2 设备路径（用于硬件抗反光曝光控制）
         :param enable_hw_antiglare: 是否启用扫码相机 V4L2 自动抗反光曝光抑制
         """
+        preload_templates()
         self.qr_detector = cv2.QRCodeDetector()
         self.wechat_detector = self._init_wechat_detector(wechat_model_dir)
         self.dnn_detect_net, self.dnn_sr_net = (
@@ -197,6 +201,10 @@ class QRDetector:
         self._scan_start_time = None
         self._scanning = False
         self._frame_idx = 0
+        self._standard_results = deque(maxlen=self.confirm_window)
+        self._next_standard = None
+        self._timed_out = False
+        self.last_source = None
 
         # 透视变换目标尺寸
         self._warp_size = 360
@@ -245,12 +253,16 @@ class QRDetector:
     def start_scan(self):
         """开始扫码流程"""
         self._scanning = True
-        self._scan_start_time = time.time()
+        self._scan_start_time = time.monotonic()
         self._recent_results.clear()
         self._temporal_grays.clear()
         self._cached_rois = []
         self.last_roi = None
         self._frame_idx = 0
+        self._standard_results.clear()
+        self._next_standard = self._scan_start_time + _STANDARD_INTERVAL
+        self._timed_out = False
+        self.last_source = None
         self._hw_antiglare.on_start_scan()
 
     def stop_scan(self):
@@ -264,11 +276,13 @@ class QRDetector:
 
     @property
     def is_timeout(self):
+        if self._timed_out:
+            return True
         if not self._scanning or self._scan_start_time is None:
             return False
         if self.timeout_sec is None or self.timeout_sec <= 0:
             return False
-        return (time.time() - self._scan_start_time) > self.timeout_sec
+        return (time.monotonic() - self._scan_start_time) >= self.timeout_sec
 
     def _decode_wechat(self, img):
         """使用 OpenCV WeChatQRCode 解码单张图像，未加载模型时返回 None。"""
@@ -569,33 +583,61 @@ class QRDetector:
             return False, None
 
         if self.is_timeout:
+            self._timed_out = True
             self.stop_scan()
             return False, None
 
-        frame_idx = self._frame_idx
-        self._frame_idx += 1
-        scan_elapsed = (time.time() - self._scan_start_time) if self._scan_start_time else 0.0
+        self.last_source = None
+        gray = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY) if frame.ndim == 3 else frame
+        data = match_task_qr(gray)
+        now = time.monotonic()
+        history = self._recent_results
+        if data:
+            self.last_source = 'template'
+            self._next_standard = now + _STANDARD_INTERVAL
+            self._standard_results.clear()
+        else:
+            self._recent_results.append(None)
+            if now >= self._next_standard and not self.is_timeout:
+                # 原解码器的 ROI 刷新和预处理轮换只按实际调用次数推进。
+                self._next_standard = now + _STANDARD_INTERVAL
+                history = self._standard_results
+                data = self._decode_standard(frame, self._frame_idx, now - self._scan_start_time)
+                self._frame_idx += 1
+                self.last_source = 'standard' if data else None
 
+        if self.is_timeout:
+            self._timed_out = True
+            self.stop_scan()
+            return False, None
+        parsed = parse_task_code(data)
+        if not parsed or not parsed['parse_ok']:
+            if history is self._standard_results:
+                history.append(None)
+            return False, None
+        code = parsed['code']
+        return self._confirm(code, history), code
+
+    def _decode_standard(self, frame, frame_idx, scan_elapsed):
         # === 主路径 1: 已加载原生 WeChatQRCode ===
         if self.wechat_detector is not None:
             decoded = self._decode_wechat(frame)
             if decoded:
-                return self._confirm(decoded), decoded
+                return decoded
 
             gray = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY) if frame.ndim == 3 else frame
             temporal_min = self._update_temporal_min(gray)
             decoded = self._decode_pyzbar(gray)
             if decoded:
-                return self._confirm(decoded), decoded
+                return decoded
 
             variant = self._glare_variant_for_frame(gray, frame_idx, frame=frame, temporal_min=temporal_min)
             decoded = self._decode_image(variant)
             if decoded:
-                return self._confirm(decoded), decoded
+                return decoded
 
             self._hw_antiglare.maybe_adjust(gray, scan_elapsed)
-            self._recent_results.append(None)
-            return False, None
+            return None
 
         gray = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY) if frame.ndim == 3 else frame
         temporal_min = self._update_temporal_min(gray)
@@ -612,13 +654,12 @@ class QRDetector:
                 for roi in self._cached_rois:
                     decoded = self._decode_antiglare_roi(frame, gray, roi, temporal_min, frame_idx)
                     if decoded:
-                        return self._confirm(decoded), decoded
+                        return decoded
 
                 # 若当前已锁定二维码 ROI，仅每 4 帧额外跑一次全图透视兜底，其余帧省去全图扫描保高帧率
                 if self._cached_rois and (frame_idx % 4 != 3):
                     self._hw_antiglare.maybe_adjust(gray, scan_elapsed)
-                    self._recent_results.append(None)
-                    return False, None
+                    return None
 
             # 全图快速轮询兜底（仅传连续灰度图，避免全图二值噪点导致 pyzbar 线扫耗时激增）
             mode = frame_idx % 5
@@ -642,38 +683,35 @@ class QRDetector:
                 decoded = self._decode_pyzbar(target)
 
             if decoded:
-                return self._confirm(decoded), decoded
+                return decoded
 
             self._hw_antiglare.maybe_adjust(gray, scan_elapsed)
-            self._recent_results.append(None)
-            return False, None
+            return None
 
         # === 兜底路径: 仅原生 OpenCV QRCodeDetector ===
         data, _, _ = self.qr_detector.detectAndDecode(frame)
         if data:
-            return self._confirm(data), data
+            return data
 
         variant = self._glare_variant_for_frame(gray, frame_idx, frame=frame, temporal_min=temporal_min)
         decoded = self._decode_image(variant)
         if decoded:
-            return self._confirm(decoded), decoded
+            return decoded
 
         if frame_idx % 3 == 2:
             result = self._advanced_pipeline(gray, frame)
             if result:
-                return self._confirm(result), result
+                return result
 
         self._hw_antiglare.maybe_adjust(gray, scan_elapsed)
-        self._recent_results.append(None)
-        return False, None
+        return None
 
-    def _confirm(self, data):
-        """
-        滑动窗口确认机制 - 防止移动中误读，同时容忍反光闪烁导致的偶发漏检
-        在最近 confirm_window 帧内命中 min_consecutive 次相同内容即确认成功
-        """
-        self._recent_results.append(data)
-        if self._recent_results.count(data) >= self.min_consecutive:
+    def _confirm(self, data, history=None):
+        """两条路径独立确认，未调用原解码的帧不占用它的窗口。"""
+        if history is None:
+            history = self._recent_results
+        history.append(data)
+        if history.count(data) >= self.min_consecutive:
             self.stop_scan()
             return True
         return False

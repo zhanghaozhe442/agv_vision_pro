@@ -1,5 +1,7 @@
 """直接启动单工位脚本时，应优先使用脚本所在的源码包。"""
 
+from contextlib import redirect_stderr
+import io
 import os
 from pathlib import Path
 import subprocess
@@ -20,14 +22,42 @@ from agv_vision.tasks import ring_place, ring_place_grab, stack_place, turntable
 
 
 class TaskScriptEntrypointTests(unittest.TestCase):
+    def test_all_tasks_validate_the_complete_order(self):
+        for task in (turntable_grab, ring_place_grab, ring_place, stack_place):
+            with self.subTest(task=task.__name__):
+                code = '156+312+615+231'
+                args = task.parse_args(['--manual-step', '--order', code])
+                self.assertEqual(args.order, code)
+                for invalid in ('156+312', '1 5 6', '156+312+615+221', '156+312+614+231',
+                                '156+312+665+231', '156+312+６１５+231'):
+                    with self.subTest(order=invalid), redirect_stderr(io.StringIO()):
+                        with self.assertRaises(SystemExit) as error:
+                            task.parse_args(['--manual-step', '--order', invalid])
+                        self.assertEqual(error.exception.code, 2)
+
+    def test_old_task_options_cannot_override_order(self):
+        code = '156+312+615+231'
+        for task, options in (
+                (turntable_grab, ['--task ' + code, '--seq 156+123', '--color 1']),
+                (ring_place_grab, ['--task-code ' + code, '--colors 1 5 6',
+                                   '--positions 3 1 2', '--grab-colors 6 1 5']),
+                (ring_place, ['--ring-order 3 1 2', '--colors 1 5 6', '--slot-colors 1 5 6']),
+                (stack_place, ['--first-round-colors 1 5 6', '--first-round-positions 3 1 2',
+                               '--slot-colors 6 1 5', '--order-colors 1 5 6', '--select-by-color'])):
+            for option in options:
+                with self.subTest(task=task.__name__, option=option), redirect_stderr(io.StringIO()):
+                    with self.assertRaises(SystemExit) as error:
+                        task.parse_args(['--manual-step', '--order', code, *option.split()])
+                    self.assertEqual(error.exception.code, 2)
+
     @patch.object(paths, 'IS_JETSON', True)
     @patch.dict(os.environ, AGV_YOLO_MODEL='/old/best.onnx')
     def test_nx_material_defaults_share_v2_engine(self):
         engine = str(TASKS / 'data/close_range_finetune/best_close_range_v2.engine')
         self.assertEqual(paths.yolo_model_path(TASKS.parents[1]), engine)
-        self.assertEqual(turntable_grab.parse_args([]).model, engine)
+        self.assertEqual(turntable_grab.parse_args(['--order', '124+123+124+123']).model, engine)
         self.assertEqual(ring_place_grab.parse_args([]).model, engine)
-        args = '--dry-run --first-round-colors 1 2 4 --first-round-positions 1 2 3 --slot-colors 1 2 4'.split()
+        args = '--dry-run --order 124+123+124+123'.split()
         self.assertEqual(stack_place.parse_args(args).model, engine)
         self.assertEqual(stack_place.parse_args(args + ['--model', 'custom.engine']).model,
                          'custom.engine')
@@ -46,15 +76,16 @@ class TaskScriptEntrypointTests(unittest.TestCase):
 
     def test_connected_terminal_c_advances_even_without_a_detection(self):
         frame = np.zeros((480, 640, 3), dtype=np.uint8)
-        for task, factory, extra, count_field in (
-                (turntable_grab, turntable_grab.MergeTurntableLoop, ['--seq', '234+123'], 'done_count'),
-                (ring_place_grab, ring_place_grab.RingPlaceGrabTest, ['--ring-id-mode', 'tracking'], 'place_count'),
-                (ring_place, ring_place.RingPlaceTest, [], 'place_count')):
+        for task, factory, extra, count_field, expected in (
+                (turntable_grab, turntable_grab.MergeTurntableLoop, [], 'done_count', 2),
+                (ring_place_grab, ring_place_grab.RingPlaceGrabTest, ['--ring-id-mode', 'tracking'], 'place_count', 1),
+                (ring_place, ring_place.RingPlaceTest, [], 'place_count', 1)):
             with self.subTest(task=task.__name__):
                 protocol = STM32Protocol()
                 protocol._connected = True
                 protocol._serial = Mock(is_open=True, write=Mock(side_effect=len))
-                args = task.parse_args(['--no-ros', '--res', '640', *extra])
+                args = task.parse_args(['--no-ros', '--res', '640',
+                                        '--order', '234+123+432+321', *extra])
                 args.headless = True
                 keyboard = Mock(read=Mock(side_effect=[ord('c'), ord(' '), ord('q')]))
                 with patch.object(turntable_grab, 'YoloDetector'), \
@@ -73,7 +104,7 @@ class TaskScriptEntrypointTests(unittest.TestCase):
                         flow.run()
                     else:
                         flow.run(keyboard)
-                    self.assertEqual(getattr(flow, count_field), 2)
+                    self.assertEqual(getattr(flow, count_field), expected)
 
     def test_direct_scripts_work_with_an_older_package_on_pythonpath(self):
         with TemporaryDirectory() as temp:
@@ -89,20 +120,21 @@ class TaskScriptEntrypointTests(unittest.TestCase):
                         capture_output=True, text=True, timeout=15,
                     )
                     self.assertEqual(result.returncode, 0, result.stderr)
-                    self.assertIn('usage:', result.stdout)
+                    self.assertIn('--order', result.stdout)
 
     def test_camera_manual_keys_advance_all_tasks_without_a_serial_connection(self):
         frame = np.zeros((480, 640, 3), dtype=np.uint8)
         no_material = Mock(detect_all=Mock(return_value=[]))
         for task, factory, extra, steps, count_field in (
-                (turntable_grab, turntable_grab.MergeTurntableLoop, ['--seq', '234+123'], 3, 'done_count'),
-                (ring_place, ring_place.RingPlaceTest, [], 3, 'place_count'),
+                (turntable_grab, turntable_grab.MergeTurntableLoop, [], 3, 'done_count'),
+                (ring_place, ring_place.RingPlaceTest, [], 4, 'place_count'),
                 (ring_place_grab, ring_place_grab.RingPlaceGrabTest,
-                 ['--ring-id-mode', 'tracking', '--headless'], 6, 'grab_count')):
+                 ['--ring-id-mode', 'tracking', '--headless'], 7, 'grab_count')):
             with self.subTest(task=task.__name__):
                 camera = Mock(read=Mock(return_value=(True, frame)))
                 keyboard = Mock(read=Mock(side_effect=[ord('c')] * steps + [ord('q')]))
-                args = task.parse_args(['--manual-step', '--no-ros', '--res', '640', *extra])
+                args = task.parse_args(['--manual-step', '--no-ros', '--res', '640',
+                                        '--order', '234+123+432+321', *extra])
                 with patch.object(task, 'open_camera', return_value=(camera, 0)), \
                         patch.object(task, 'set_camera_resolution', return_value=(640, 480)), \
                         patch.object(task, 'TerminalKeyboard') as terminal, \
@@ -127,8 +159,7 @@ class TaskScriptEntrypointTests(unittest.TestCase):
 
     def test_stack_manual_progresses_even_when_no_base_is_visible(self):
         args = stack_place.parse_args([
-            '--manual-step', '--first-round-colors', '2', '3', '4',
-            '--first-round-positions', '1', '2', '3', '--slot-colors', '2', '3', '4',
+            '--manual-step', '--order', '234+123+234+123',
         ])
         self.assertTrue(args.dry_run)
         flow = stack_place.StackPlaceFlow(args, stack_place.DryRunProtocol(), emit=Mock())

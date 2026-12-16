@@ -25,21 +25,3 @@ def parse_task_code(raw_data):
     else:
         result['parse_ok'] = True
     return result
-
-
-def turntable_task_slots(raw_data, batch=1):
-    """四组比赛码取本批颜色顺序的车槽；两组仅兼容独立调试的显式槽位表。"""
-    if batch not in (1, 2) or not isinstance(raw_data, str):
-        return None
-    code = raw_data.strip()
-    parsed = parse_task_code(code)
-    if parsed is not None:
-        if not parsed['parse_ok']:
-            return None
-        return {color: slot for slot, color in enumerate(parsed[f'batch{batch}_colors'], 1)}
-    if re.fullmatch(r'[1-6]{3}\+[1-3]{3}', code) is None:
-        return None
-    colors, slots = ([int(digit) for digit in group] for group in code.split('+'))
-    if len(set(colors)) != 3 or sorted(slots) != [1, 2, 3]:
-        return None
-    return dict(zip(colors, slots))
