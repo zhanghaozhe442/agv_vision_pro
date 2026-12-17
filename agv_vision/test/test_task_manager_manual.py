@@ -98,15 +98,15 @@ class TaskManagerManualTest(unittest.TestCase):
         for p in reversed(self.patches):
             p.stop()
 
-    def test_navigation_uses_area1_field_coordinates_for_each_batch(self):
+    def test_navigation_uses_legacy_regions_for_each_batch(self):
         node = self.node
         node.send_nav_cmd = True
         for zone, batch, command in (
-            (1, 1, 'MOVE_ABS 1024 -102 0'),
-            (2, 1, 'MOVE_ABS 76 -1097 0'),
-            (3, 1, 'MOVE_ABS 1930 -1054 18000'),
-            (2, 2, 'MOVE_ABS 109 -1081 0'),
-            (3, 2, 'MOVE_ABS 1950 -1006 18000'),
+            (1, 1, 'MOVE_ABS 1'),
+            (2, 1, 'MOVE_ABS 2'),
+            (3, 1, 'MOVE_ABS 3'),
+            (2, 2, 'MOVE_ABS 2'),
+            (3, 2, 'MOVE_ABS 3'),
             (4, 2, 'MOVE_ABS 4'),
             (0, 2, 'MOVE_ABS 0'),
         ):

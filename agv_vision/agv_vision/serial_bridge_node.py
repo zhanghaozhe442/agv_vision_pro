@@ -129,7 +129,7 @@ class SerialBridgeNode(ImuSerialMixin, Node):
 
         格式:
           "MOVE_ABS x_mm y_mm yaw_cdeg" - 场地绝对位姿；航向逆时针为正
-          "MOVE_ABS zone_id" - 起点 0 或暂存区 4
+          "MOVE_ABS zone_id" - 区域号 0~4，由下位机查实测跑点表
           "MOVE_REL x y time" - 相对移动
           "ROTATE angle speed" - 旋转
           "LED on/off" - LED

@@ -721,10 +721,8 @@ class STM32Protocol(VisionObservationMixin, RingShiftProtocolMixin):
         return self._send_frame(self.CMD_CRANE_EXECUTE, bytes([action, slot]) + bytes(4))
 
     def car_move_to_zone(self, zone_id):
-        """0x21：起点和暂存区仍由 STM32 查表。"""
+        """0x21：区域号 0~4 由 STM32 查本站实测跑点表。"""
         zone = self._int_field(zone_id, 0, 4, 'zone_id')
-        if zone not in (0, 4):
-            raise ValueError('zones 1–3 require absolute field coordinates')
         self.is_car_reached = False
         return self._send_frame(self.CMD_MOVE_ABS, bytes([zone]) + bytes(5))
 

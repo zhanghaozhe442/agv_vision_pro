@@ -2,8 +2,8 @@
 """完整任务状态机（手动按键推进导航版本）。
 
 导航指令按原任务逻辑发送，通过手动按键补充 car_reach 信号推进地点间的状态转移。
-默认 send_nav_cmd=true，每次进入导航阶段连发 10 条 MOVE_ABS，由串口桥编码为 0x21。
-仅测试手动状态、不发导航时，可用 --ros-args -p send_nav_cmd:=false。
+默认 send_nav_cmd=true，每次进入导航阶段连发 10 条 MOVE_ABS 区域号，由串口桥编码为 0x21。
+区域号 0~4 由下位机查本站实测跑点表；仅测试手动状态、不发导航时，可用 --ros-args -p send_nav_cmd:=false。
 可从当前目录直接运行:
   python3 task_manager_node_manual.py
 本节点复用 /camera/image_raw，需另外启动 camera_node 和 serial_bridge_node。
@@ -946,12 +946,8 @@ class TaskManagerNodeManual(HeartbeatTaskMixin, Node):
         self._nav_prompt_shown = False
 
         if self.send_nav_cmd:
-            if zone_id in (1, 2, 3):
-                batch = 1 if zone_id == 1 else self.current_batch
-                x_mm, y_mm, yaw_cdeg = self.nav_targets[(zone_id, batch)]
-                command = f'MOVE_ABS {x_mm} {y_mm} {yaw_cdeg}'
-            else:
-                command = f'MOVE_ABS {zone_id}'
+            # 下位机当前只按旧区域号查实测跑点表；不要发送视觉坐标，避免帧/目的地不一致。
+            command = f'MOVE_ABS {zone_id}'
             for _ in range(10):
                 self.pub_serial_cmd.publish(String(data=command))
             self.get_logger().info(f'区域 {zone_id} 导航指令已发布: {command} ×10 '

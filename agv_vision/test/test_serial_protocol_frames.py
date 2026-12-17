@@ -87,6 +87,9 @@ class SerialProtocolFrameTest(unittest.TestCase):
             ('MOVE_ABS 76 -1097 0', '39 21 4c 00 b7 fb 00 00 21 ff'),
             ('MOVE_ABS 1930 -1054 18000', '39 21 8a 07 e2 fb 50 46 a3 ff'),
             ('MOVE_ABS 0', '39 21 00 00 00 00 00 00 21 ff'),
+            ('MOVE_ABS 1', '39 21 01 00 00 00 00 00 20 ff'),
+            ('MOVE_ABS 2', '39 21 02 00 00 00 00 00 23 ff'),
+            ('MOVE_ABS 3', '39 21 03 00 00 00 00 00 22 ff'),
             ('MOVE_ABS 4', '39 21 04 00 00 00 00 00 25 ff'),
         ):
             with self.subTest(command=command):
@@ -95,11 +98,11 @@ class SerialProtocolFrameTest(unittest.TestCase):
                 self.assertEqual(self.frame(protocol, 10, 0x21), bytes.fromhex(expected))
                 protocol._serial.write.reset_mock()
 
-    def test_move_abs_rejects_zone_only_1_to_3_and_ambiguous_or_invalid_coordinates(self):
+    def test_move_abs_accepts_legacy_zones_and_rejects_ambiguous_or_invalid_coordinates(self):
         protocol = self.protocol()
         logger = Mock()
         node = SimpleNamespace(stm32=protocol, get_logger=lambda: logger)
-        for command in ('MOVE_ABS 1', 'MOVE_ABS 2', 'MOVE_ABS 3', 'MOVE_ABS 0 0 0',
+        for command in ('MOVE_ABS 5', 'MOVE_ABS 0 0 0',
                         'MOVE_ABS 4 0 0', 'MOVE_ABS 32768 0 0', 'MOVE_ABS 30 -50 18001'):
             with self.subTest(command=command):
                 SerialBridgeNode.cmd_callback(node, SimpleNamespace(data=command))
