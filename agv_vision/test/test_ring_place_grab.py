@@ -184,6 +184,7 @@ class RingPlacementObservationTests(unittest.TestCase):
                 protocol._serial.write.assert_not_called()
                 self.observe_rings(flow, observations, {3: rings[3]})
                 self.assertEqual(self.last_observation(protocol)[1:4], (1, 0x21, 3))
+                self.assertEqual(self.last_observation(protocol)[6:], (32767, 2))
 
     def test_second_batch_uses_fourth_group_for_placement(self):
         flow, protocol, observations = self.make_flow(batch=2)
@@ -317,6 +318,38 @@ class RingPlacementObservationTests(unittest.TestCase):
         for _ in range(2):
             self.observe_rings(flow, observations, {3: rings[3]})
         self.assertEqual(self.last_observation(protocol)[1:4], (1, 0x21, 3))
+        self.assertEqual(self.last_observation(protocol)[6:], (32767, 4))
+
+    def test_ring_detect_slots_prefers_150mm_spacing_and_falls_back_to_50mm(self):
+        flow, _, observations = self.make_flow('digits')
+        conv = flow.converter
+        true_z = 500.0
+        origin = (flow.detector.center_x, flow.detector.center_y)
+        # 无畸变简化验证：150mm 间距与 50mm 内圈的基准对比
+        conv.dist_coeffs = np.zeros(5, dtype=np.float64)
+        p1 = (origin[0] - 150.0 * conv.fx / true_z, float(origin[1]))
+        p2 = (float(origin[0]), float(origin[1]))
+        p3 = (origin[0] + 150.0 * conv.fx / true_z, float(origin[1]))
+
+        # 三环同框时，即便 min_radius 跳错（例如 80px），也按 150mm 间距准确算出 150mm 偏移
+        observations.return_value = [
+            dict(slot_id=1, cx=p1[0], cy=p1[1]),
+            dict(slot_id=2, cx=p2[0], cy=p2[1]),
+            dict(slot_id=3, cx=p3[0], cy=p3[1]),
+        ]
+        slots = flow._detect_slots({'centers_3': [p1, p2, p3], 'min_radius': 80.0})
+        self.assertAlmostEqual(slots[1][0], -150.0, delta=0.5)
+        self.assertAlmostEqual(slots[2][0], 0.0, delta=0.5)
+        self.assertAlmostEqual(slots[3][0], 150.0, delta=0.5)
+        self.assertAlmostEqual(flow._slot_depths[3], true_z, delta=0.5)
+
+        # 仅单环可见时回退到 50mm 最小环直径
+        true_inner_r = (50.0 * conv.f_avg / true_z) / 2.0
+        observations.return_value = [dict(slot_id=3, cx=p3[0], cy=p3[1])]
+        single = flow._detect_slots({'detected': True, 'center_x': p3[0], 'center_y': p3[1],
+                                     'min_radius': true_inner_r})
+        self.assertAlmostEqual(single[3][0], 150.0, delta=0.5)
+        self.assertAlmostEqual(flow._slot_depths[3], true_z, delta=0.5)
 
 
 if __name__ == '__main__':

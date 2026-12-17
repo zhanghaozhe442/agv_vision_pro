@@ -23,6 +23,7 @@
 """
 
 import argparse
+import math
 import os
 from pathlib import Path
 import sys
@@ -286,6 +287,7 @@ class RingPlaceTest:
         self.converter = CoordConverter(
             fx=k['fx'], fy=k['fy'], cx=k['cx'], cy=k['cy'],
             dist_coeffs=k['dist'], ring_diameter_mm=50.0,
+            ring_spacing_mm=150.0,
         )
 
         hough_scale = max(0.25, min(1.0, float(getattr(args, 'hough_scale', 0.5))))
@@ -347,16 +349,20 @@ class RingPlaceTest:
         # 槽位像素位置 + 印刷数字识别出的实际环号。
         self._slot_labels = list(self.identity.labels)
         self._slot_tracking_status = self.identity.status
-        for t in tracked:
+        slot_px = {t['slot_id']: (t['cx'], t['cy']) for t in tracked}
+        origin = (self.detector.center_x, self.detector.center_y)
+        spacing_z = self.converter.estimate_depth_from_ring_spacing(
+            slot_px, ordered_centers=result.get('centers_3')
+        )
+        for ring, (x, y) in slot_px.items():
+            inner_r = self.converter.ring_inner_radius(result, x, y, self.args.min_radius)
             mm = self.converter.ring_offset_to_mm(
-                t['cx'] - self.detector.center_x,
-                t['cy'] - self.detector.center_y,
-                result.get('min_radius', self.args.min_radius),
-                reference_px=(self.detector.center_x, self.detector.center_y),
+                x - origin[0], y - origin[1], inner_r,
+                reference_px=origin, z_mm=spacing_z,
             )
-            if mm is not None:
-                slot_mm[t['slot_id']] = (mm[0], mm[1])
-                self._slot_depths[t['slot_id']] = mm[2]
+            if mm is not None and all(math.isfinite(v) for v in mm[:2]):
+                slot_mm[ring] = (mm[0], mm[1])
+                self._slot_depths[ring] = mm[2]
         return slot_mm
 
     @serialized
@@ -402,7 +408,8 @@ class RingPlaceTest:
             if self._send_t0 is None:
                 self._send_t0 = time.time()
             self.cc_count += 1
-            self._ros_log(f'TX 0x35 job={self.ring_idx + 1} ring={ring} xy={target} yaw={yaw:.2f}')
+            yaw_text = 'invalid(32767)' if yaw is None else f'{yaw:.2f}'
+            self._ros_log(f'TX 0x35 job={self.ring_idx + 1} ring={ring} xy={target} yaw={yaw_text}')
 
         status = 'waiting 0x43' if self._send_t0 is not None else 'waiting for target'
         self._reason = f'ring{ring}: job={self.ring_idx + 1} {status}'

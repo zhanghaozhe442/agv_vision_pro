@@ -79,7 +79,7 @@ class StackPlaceLogicTest(unittest.TestCase):
                                       for c in (1, 3, 4)]
                         flow.step(candidates)
                         self.assertEqual(self.payload(self.frames(protocol)[-1])[1:8],
-                                         (ring, 0x41, slot, 10*color, -50, 0, 5))
+                                         (ring, 0x41, slot, 10*color, -50, 32767, 5))
                         self.assertEqual(flow.slot, slot)
                         flow.step(candidates)
                         self.assertEqual(flow.target_ring, ring)
@@ -251,7 +251,7 @@ class StackPlaceLogicTest(unittest.TestCase):
         for _ in range(4):
             flow.step(self.candidate())
         self.assertEqual(flow.phase, 'WAIT_SERIAL')
-        protocol.vision_obs_send.assert_called_once_with(1, 1, 4, 1, 2, 12, -50, 0, 5)
+        protocol.vision_obs_send.assert_called_once_with(1, 1, 4, 1, 2, 12, -50, 32767, 5)
         protocol.connect.assert_called_once()
         self.assertIn('TX_FAILED VISION_OBS(0x35)', logs[0])
         self.assertIn('SERIAL_DISCONNECTED', logs[1])
@@ -382,7 +382,7 @@ class StackPlaceLogicTest(unittest.TestCase):
         flow, protocol = self.flow()
         flow.step(self.candidate(z=500.))
         frame, = self.frames(protocol)
-        self.assertEqual(self.payload(frame)[1:8], (1, 0x41, 2, 12, -50, 0, 5))
+        self.assertEqual(self.payload(frame)[1:8], (1, 0x41, 2, 12, -50, 32767, 5))
         self.assertEqual(flow.xyz[2], 500.)
 
     def test_rawdata_uses_filtered_vehicle_yaw_and_logs_it(self):
@@ -414,7 +414,7 @@ class StackPlaceLogicTest(unittest.TestCase):
                                {'ring_count': 2, 'yaw_angle': -1.25}):
                     flow.step(self.candidate(x=105.), result)
                 angles = [self.payload(frame)[6] for frame in self.frames(protocol)]
-                self.assertEqual(angles, [1200, 0, -125])
+                self.assertEqual(angles, [1200, 32767, -125])
 
     def test_yaw_filter_handles_wraparound(self):
         flow, protocol = self.flow()
@@ -513,7 +513,7 @@ class StackPlaceLogicTest(unittest.TestCase):
         self.assertEqual(flow.phase, 'WAIT_DONE')
         self.assertEqual(len(self.frames(protocol)), 4)
         self.assertEqual(self.payload(self.frames(protocol)[-1])[1:8],
-                         (1, 0x41, 2, 32, -20, 0, 5))
+                         (1, 0x41, 2, 32, -20, 32767, 5))
         self.assertEqual(flow.index, 0)
         protocol.is_crane_done = True
         flow.step([])

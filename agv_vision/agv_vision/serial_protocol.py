@@ -176,6 +176,7 @@ def decode_node_coord(frame, rx_time_ns=0):
 class VisionObservationMixin:
     """组装每帧视觉观测字段，供串口和 ROS 串口桥复用。"""
 
+    INVALID_YAW_CDEG = 32767
     frame_seq = 0
     frame_size = (0, 0)
     _last_observation_seq = None
@@ -203,7 +204,9 @@ class VisionObservationMixin:
             x, y, yaw = 0, 0, 0
         else:
             x, y = (max(-32768, min(32767, round(value))) for value in xy)
-            if not math.isfinite(yaw_deg):
+            if yaw_deg is None:
+                yaw = self.INVALID_YAW_CDEG
+            elif not math.isfinite(yaw_deg):
                 yaw = 0
             else:
                 wrapped_yaw = ((yaw_deg + 180.0) % 360.0) - 180.0
@@ -660,7 +663,7 @@ class STM32Protocol(VisionObservationMixin, RingShiftProtocolMixin):
         return self._send_frame(self.CMD_RAWDATA, struct.pack('<hhHf', x, y, slot, yaw_angle))
 
     def vision_obs_send(self, seq, job, target_type, flags, label, x_mm, y_mm, yaw_cdeg=0, station=0):
-        """0x35，16字节。label 为车上槽号、地面环号或转盘圆心的 0。"""
+        """0x35，16字节。label 为车上槽号、地面环号或转盘圆心的 0；yaw_cdeg=32767 表示无有效偏航角。"""
         fields = (seq, job, target_type, flags, label, x_mm, y_mm, yaw_cdeg, station)
         if any(type(value) is not int for value in fields):
             return False
@@ -672,7 +675,8 @@ class STM32Protocol(VisionObservationMixin, RingShiftProtocolMixin):
             return False
         if not flags & 1:
             x_mm = y_mm = yaw_cdeg = 0
-        if not (-32768 <= x_mm <= 32767 and -32768 <= y_mm <= 32767 and -18000 <= yaw_cdeg <= 18000):
+        if not (-32768 <= x_mm <= 32767 and -32768 <= y_mm <= 32767
+                and ((-18000 <= yaw_cdeg <= 18000) or yaw_cdeg == self.INVALID_YAW_CDEG)):
             return False
         return self._send_frame(
             self.CMD_VISION_OBS,

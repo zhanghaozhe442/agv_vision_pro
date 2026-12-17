@@ -258,7 +258,9 @@ class StagePreview:
             if flags & 1:
                 color = (255, 0, 255)
                 mode = 'RAW' if target_type == 1 else 'FILTERED'
-                text += f'{mode} ({x}, {y}) mm  yaw={yaw / 100:.2f} deg'
+                yaw_text = ('INVALID(32767)' if yaw == self.protocol.INVALID_YAW_CDEG
+                            else f'{yaw / 100:.2f} deg')
+                text += f'{mode} ({x}, {y}) mm  yaw={yaw_text}'
                 pixel = self.flow.converter.project_target(x, y, depth, reference)
                 if pixel is not None:
                     u, v = pixel

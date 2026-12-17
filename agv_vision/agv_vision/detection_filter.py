@@ -117,7 +117,7 @@ class DetectionFilter:
 
 
 class RingYawFilter:
-    """仅使用至少两个圆环计算出的角度，按最短角差更新。"""
+    """仅使用至少两个圆环计算出的角度，按最短角差更新；无法计算时返回 None。"""
 
     def __init__(self):
         self.kalman = KalmanFilter(period=360.0)
@@ -137,6 +137,6 @@ class RingYawFilter:
             ring_count = max(len(result.get('centers_2', ())), len(result.get('centers_3', ())))
         if ring_count < 2 or angle is None or not math.isfinite(angle):
             self.reset()
-            return 0.0
+            return None
         angle = (angle + 180.0) % 360.0 - 180.0
         return self.kalman.update((angle,))[0]

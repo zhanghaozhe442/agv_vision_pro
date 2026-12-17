@@ -199,7 +199,7 @@ class StackPlaceFlow:
         self.step_guard = StepGuard()
         width, height = MAIN_CAMERA_SIZES[args.res]
         self.reference_px = (width // 2, height // 2)
-        self.yaw_angle = 0.0
+        self.yaw_angle = None
         self.index = 0
         self.phase = 'SEND'
         self.xyz = None
@@ -276,7 +276,7 @@ class StackPlaceFlow:
             self.yaw_filter.reset()
             self.target_filter.reset()
             self.target_prediction.reset()
-            self.yaw_angle = 0.0
+            self.yaw_angle = None
             self._log_serial('SERIAL_DISCONNECTED ' + reason)
             self.emit('[WAIT_SERIAL] %s; retry every 2s' % reason)
 
@@ -338,7 +338,7 @@ class StackPlaceFlow:
         self.yaw_filter.reset()
         self.target_filter.reset()
         self.target_prediction.reset()
-        self.yaw_angle = 0.0
+        self.yaw_angle = None
         self.sent_at = None
         self.phase = 'DONE' if self.index == 3 else 'SEND'
         if self.phase == 'DONE':
@@ -355,7 +355,7 @@ class StackPlaceFlow:
         self.yaw_filter.reset()
         self.target_filter.reset()
         self.target_prediction.reset()
-        self.yaw_angle = 0.0
+        self.yaw_angle = None
         self.reject('restart: waiting for base block on ring1')
         self.emit('[RESTART] 码垛从 1 号环开始')
 
@@ -428,11 +428,13 @@ class StackPlaceFlow:
         self.point, self.xyz = target[0] if target is not None else None, xyz
         x, y = map(round, xy)
         self.raw_count += 1
-        self._log_serial(f'TX VISION_OBS(0x35) x={x} y={y} mm yaw_angle={self.yaw_angle:.2f}deg '
+        yaw_text = f'{327.67 if self.yaw_angle is None else self.yaw_angle:.2f}deg'
+        self._log_serial(f'TX VISION_OBS(0x35) x={x} y={y} mm yaw_angle={yaw_text} '
                          f'job={self.placement} color={COLORS[self.color]}({self.color}) '
                          f'slot={self.slot} ring={self.target_ring}')
+        yaw_reason = 'invalid(32767)' if self.yaw_angle is None else f'{self.yaw_angle:.2f}deg'
         self.reason = (f'ring={self.target_ring} 0x35 XY=({x},{y}) mm '
-                       f'yaw={self.yaw_angle:.2f}deg; {"predict; " if predicted else ""}waiting 0x43')
+                       f'yaw={yaw_reason}; {"predict; " if predicted else ""}waiting 0x43')
         if waiting:
             return
         # 保留本次发送期间收到的新完成反馈。

@@ -76,18 +76,21 @@ class CoordConverter:
     DEFAULT_DIST = [-0.103, 0.165, 0.0, 0.0, 0.0]
 
     # 已知物体尺寸
-    RING_OUTER_DIAMETER_MM = 50.0      # 最内圈圆环直径 (mm), 内圈识别最稳定
+    RING_OUTER_DIAMETER_MM = 50.0      # 最内圈圆环直径 (mm), 单环回退时用于深度估算
+    RING_SPACING_MM = 150.0            # 相邻圆环圆心物理间距 (mm), 1↔3 为 300mm
     MATERIAL_DIAMETER_MM = 50.0        # 物料回转体直径
 
     def __init__(self, fx=None, fy=None, cx=None, cy=None,
                  dist_coeffs=None,
-                 ring_diameter_mm=None, material_diameter_mm=None):
+                 ring_diameter_mm=None, material_diameter_mm=None,
+                 ring_spacing_mm=None):
         """
         :param fx, fy: 焦距 (像素)
         :param cx, cy: 光心 (像素)
         :param dist_coeffs: 畸变系数 [k1, k2, p1, p2, k3]
-        :param ring_diameter_mm: 圆环参考外径 (mm)
-        :param material_diameter_mm: 物料直径 (mm)
+        :param ring_diameter_mm: 最内圈圆环物理直径 (mm, 默认50)
+        :param material_diameter_mm: 物料直径 (mm, 默认50)
+        :param ring_spacing_mm: 相邻圆环圆心物理间距 (mm, 默认150)
         """
         self.fx = fx or self.DEFAULT_FX
         self.fy = fy or self.DEFAULT_FY
@@ -102,6 +105,12 @@ class CoordConverter:
             ring_diameter_mm if ring_diameter_mm is not None
             else self.RING_OUTER_DIAMETER_MM
         )
+        self.ring_spacing_mm = (
+            ring_spacing_mm if ring_spacing_mm is not None
+            else self.RING_SPACING_MM
+        )
+        if not math.isfinite(self.ring_spacing_mm) or self.ring_spacing_mm <= 0:
+            raise ValueError('ring_spacing_mm 必须为有限正数')
         self.material_diameter_mm = (
             material_diameter_mm if material_diameter_mm is not None
             else self.MATERIAL_DIAMETER_MM
@@ -199,28 +208,102 @@ class CoordConverter:
         y_mm = offset_y_px * z_mm / self.fy
         return x_mm, y_mm
 
-    def ring_offset_to_mm(self, offset_x_px, offset_y_px, ring_radius_px, *, reference_px=None):
+    def _undistorted_norm_dist(self, p1, p2):
+        """两点去畸变后在归一化成像平面 (Z=1) 上的欧氏距离。"""
+        u1, v1 = self.undistort_point(p1[0], p1[1])
+        u2, v2 = self.undistort_point(p2[0], p2[1])
+        return math.hypot((u2 - u1) / self.fx, (v2 - v1) / self.fy)
+
+    def _depth_from_three_collinear(self, p1, p2, p3):
+        """三环等距共线时，用 150mm/150mm/300mm 基线做最小二乘深度估计。"""
+        d12 = self._undistorted_norm_dist(p1, p2)
+        d23 = self._undistorted_norm_dist(p2, p3)
+        d13 = self._undistorted_norm_dist(p1, p3)
+        if min(d12, d23) <= 1e-6:
+            return None
+        ratio = d12 / d23
+        if not (0.75 <= ratio <= 1.33) or d13 < 1.7 * min(d12, d23):
+            return None
+        s = self.ring_spacing_mm
+        denom = d12 * d12 + d23 * d23 + d13 * d13
+        z_mm = (s * d12 + s * d23 + 2.0 * s * d13) / denom
+        return z_mm if math.isfinite(z_mm) and z_mm > 0 else None
+
+    def estimate_depth_from_ring_spacing(self, ring_centers_by_id=None, *, ordered_centers=None):
+        """利用相邻圆环中心 150mm 物理间距反推相机到地面的深度 Z (mm)。
+
+        优先使用三环等距共线基线（1↔2、2↔3 为 150mm，1↔3 为 300mm），
+        两环已知环号时按 |id_a - id_b| * 150mm 计算；不满足条件返回 None。
+        """
+        valid_by_id = {}
+        if ring_centers_by_id:
+            for ring_id, pt in ring_centers_by_id.items():
+                if (ring_id in (1, 2, 3) and pt is not None and len(pt) == 2
+                        and all(math.isfinite(v) for v in pt)):
+                    valid_by_id[ring_id] = (float(pt[0]), float(pt[1]))
+
+        z_ordered = None
+        if ordered_centers is not None and len(ordered_centers) == 3:
+            if all(pt is not None and len(pt) == 2 and all(math.isfinite(v) for v in pt)
+                   for pt in ordered_centers):
+                z_ordered = self._depth_from_three_collinear(*ordered_centers)
+
+        if len(valid_by_id) == 3:
+            z_three = self._depth_from_three_collinear(
+                valid_by_id[1], valid_by_id[2], valid_by_id[3]
+            )
+            if z_three is not None:
+                return z_three
+            return z_ordered
+
+        if len(valid_by_id) == 2:
+            (id_a, p_a), (id_b, p_b) = sorted(valid_by_id.items())
+            d_norm = self._undistorted_norm_dist(p_a, p_b)
+            if d_norm > 1e-6:
+                z_pair = (self.ring_spacing_mm * abs(id_b - id_a)) / d_norm
+                if math.isfinite(z_pair) and z_pair > 0:
+                    if z_ordered is not None and 0.8 <= (z_pair / z_ordered) <= 1.25:
+                        return z_ordered
+                    return z_pair
+
+        return z_ordered
+
+    @staticmethod
+    def ring_inner_radius(result, x, y, fallback_radius, *, match_dist=30.0):
+        """优先取目标环自身检出的最小同心圆半径；无逐圆列表时回退 result['min_radius']。"""
+        circles = result.get('circles') or ()
+        matched = [float(r) for cx, cy, r in circles
+                   if r > 0 and math.hypot(cx - x, cy - y) <= match_dist]
+        if matched:
+            return min(matched)
+        min_r = result.get('min_radius', 0.0)
+        return float(min_r) if min_r and min_r > 0 else float(fallback_radius)
+
+    def ring_offset_to_mm(self, offset_x_px, offset_y_px, ring_radius_px, *,
+                          reference_px=None, z_mm=None):
         """
         圆环微调: 像素偏移 -> 毫米偏移
 
-        利用最内圈圆环直径(50mm)估算深度, 再将偏移量转换为mm。
-        最内圈识别最稳定, 用其像素直径反推Z。
+        若调用方已通过多环 150mm 间距给出深度 z_mm，则直接使用该深度；
+        否则回退为用最内圈圆环直径 (50mm) 估算深度，再将偏移量转换为 mm。
 
         :param offset_x_px: X像素偏移 (质心相对准心)
         :param offset_y_px: Y像素偏移
         :param ring_radius_px: 最内圈圆环半径 (像素)
         :param reference_px: 原图上的准心坐标，默认使用标定光心
+        :param z_mm: 可选的已知/多环间距估算深度 (mm)
         :return: (x_mm, y_mm, z_mm) 毫米偏移 + 估算深度
         """
         ref_x, ref_y = reference_px if reference_px is not None else (self.cx, self.cy)
         px, py = ref_x + offset_x_px, ref_y + offset_y_px
-        if ring_radius_px > 0:
-            ring_diameter_px = self.undistort_span(
-                px - ring_radius_px, py, px + ring_radius_px, py
-            )
-        else:
-            ring_diameter_px = ring_radius_px * 2.0
-        z_mm = self.estimate_depth(ring_diameter_px, self.ring_diameter_mm)
+        if z_mm is None or not math.isfinite(z_mm) or z_mm <= 0:
+            if ring_radius_px > 0:
+                ring_diameter_px = self.undistort_span(
+                    px - ring_radius_px, py, px + ring_radius_px, py
+                )
+            else:
+                ring_diameter_px = ring_radius_px * 2.0
+            z_mm = self.estimate_depth(ring_diameter_px, self.ring_diameter_mm)
 
         # 去畸变偏移量
         cx_undist, cy_undist = self.undistort_point(ref_x, ref_y)

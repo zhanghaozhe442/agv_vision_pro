@@ -169,13 +169,18 @@ class SerialProtocolFrameTest(unittest.TestCase):
         protocol.begin_vision_frame((640, 480), sequence=1)
         for yaw_deg, expected_cdeg in ((180.0, 18000), (-180.0, -18000),
                                        (180.5, -17950), (270.0, -9000),
-                                       (float('nan'), 0)):
+                                       (None, 32767), (float('nan'), 0)):
             with self.subTest(yaw_deg=yaw_deg):
                 protocol._serial.write.reset_mock()
                 self.assertTrue(protocol.observe(2, 1, 2, 2, xy=(10.0, -20.0), yaw_deg=yaw_deg))
                 frame = self.frame(protocol, 16, 0x35)
                 _, _, _, _, _, _, yaw_cdeg, _, _ = struct.unpack('<BBBBhhhBB', frame[2:-2])
                 self.assertEqual(yaw_cdeg, expected_cdeg)
+
+        protocol._serial.write.reset_mock()
+        self.assertTrue(protocol.vision_obs_send(2, 1, 2, 1, 2, 10, -20, yaw_cdeg=32767, station=2))
+        frame = self.frame(protocol, 16, 0x35)
+        self.assertEqual(struct.unpack('<BBBBhhhBB', frame[2:-2])[6], 32767)
 
     def test_rx_buffer_resyncs_valid_frame_after_spurious_header(self):
         protocol = self.protocol()

@@ -386,7 +386,7 @@ class RingPlaceGrabTest:
         self.converter = CoordConverter(
             fx=k['fx'], fy=k['fy'], cx=k['cx'], cy=k['cy'],
             dist_coeffs=k['dist'], ring_diameter_mm=50.0,
-            material_diameter_mm=50.0,
+            ring_spacing_mm=150.0, material_diameter_mm=50.0,
         )
 
         hough_scale = max(0.25, min(1.0, float(getattr(args, 'hough_scale', 0.5))))
@@ -478,10 +478,14 @@ class RingPlaceGrabTest:
         self._slot_depths = {}
         slots = {}
         origin = (self.detector.center_x, self.detector.center_y)
+        spacing_z = self.converter.estimate_depth_from_ring_spacing(
+            self._slot_px, ordered_centers=result.get('centers_3')
+        )
         for ring, (x, y) in self._slot_px.items():
+            inner_r = self.converter.ring_inner_radius(result, x, y, self.args.min_radius)
             xyz = self.converter.ring_offset_to_mm(
-                x - origin[0], y - origin[1], result.get('min_radius', self.args.min_radius),
-                reference_px=origin)
+                x - origin[0], y - origin[1], inner_r,
+                reference_px=origin, z_mm=spacing_z)
             if xyz is not None and np.isfinite(xyz[:2]).all():
                 slots[ring] = (xyz[0], xyz[1])
                 self._slot_depths[ring] = xyz[2]
@@ -513,7 +517,8 @@ class RingPlaceGrabTest:
                 self._send_t0 = time.time()
                 self._waiting_done = True
             self.cc_count += 1
-            self._ros_log(f'TX 0x35 job={self.place_idx + 1} ring={ring} xy={target} yaw={yaw:.2f}')
+            yaw_text = 'invalid(32767)' if yaw is None else f'{yaw:.2f}'
+            self._ros_log(f'TX 0x35 job={self.place_idx + 1} ring={ring} xy={target} yaw={yaw_text}')
 
     # ---------------- 阶段 ----------------
 

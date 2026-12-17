@@ -256,7 +256,7 @@ class TaskManagerManualTest(unittest.TestCase):
         flow.step(target)
         n.pub_serial_cmd.publish.assert_not_called()
         flow.step(target)
-        self.assertEqual(n.pub_serial_cmd.publish.call_args.args[0].data, 'VISION_OBS 3 1 4 1 2 10 -20 0 5')
+        self.assertEqual(n.pub_serial_cmd.publish.call_args.args[0].data, 'VISION_OBS 3 1 4 1 2 10 -20 32767 5')
         n.protocol.is_crane_done = True
         flow.step([])
         self.assertEqual((flow.target_ring, flow.color, flow.slot), (2, 4, 3))
@@ -362,7 +362,7 @@ class TaskManagerManualTest(unittest.TestCase):
                 n._frame_number += 1
                 n._step_stage()
             self.assertEqual(n.pub_serial_cmd.publish.call_args.args[0].data,
-                             f'VISION_OBS {n._frame_number} 1 2 1 3 56 78 0 {station}')
+                             f'VISION_OBS {n._frame_number} 1 2 1 3 56 78 32767 {station}')
             self.mcu_state(station, 2, error=1)
             self.mcu_state(station, 2, rx_time_ns=1)
             self.mcu_state(5, 2)
