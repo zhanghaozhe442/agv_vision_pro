@@ -498,6 +498,7 @@ class MergeTurntableLoop:
             return
         self.cancel_verify()
         self._verify_request = raw
+        self._reset_target()  # 复核前的坐标不能用于重抓
         self._verify_last_frame = self.stm32.frame_seq
         self._deadline = time.monotonic() + 0.8
         if not self._valid_points():
@@ -530,6 +531,15 @@ class MergeTurntableLoop:
         self._verify_reply = (seen, result)
         self._reply_time = time.monotonic()
         self._send_verify()
+        if result == 1:
+            print(f'[复核] 恢复第{self.done_count + 1}件'
+                  f'{self._verify_color_name(self._cur_target_color)}色跟踪，重新确认后发送 0x35',
+                  flush=True)
+
+    @property
+    def verify_blocks_tracking(self):
+        # 01 只缓存供同序号重传，下一帧继续跟踪当前物料。
+        return self._verify_request is not None and self._verify_reply != (0, 1)
 
     def _verify_frame(self, frame):
         if not self._verify_timer:
@@ -722,7 +732,7 @@ class MergeTurntableLoop:
 
     def step_crane(self, frame):
         """持续发送当前颜色的新坐标，直到收到抓取完成反馈。"""
-        if self._verify_request is not None:
+        if self.verify_blocks_tracking:
             self._verify_frame(frame)
             self._stream_reason = f'grab verify: {self._verify_reply or "checking"}'
             return

@@ -14,7 +14,7 @@ from unittest.mock import Mock, patch
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from agv_vision.serial_protocol import McuState, STM32Protocol
+from agv_vision.serial_protocol import STM32Protocol
 from agv_vision.tasks.stack_protocol import StackSTM32Protocol
 from agv_vision.camera_modes import MAIN_CAMERA_SIZES
 from agv_vision.coord_converter import CoordConverter, INTRINSICS
@@ -114,13 +114,11 @@ class StackPlaceLogicTest(unittest.TestCase):
                     self.args(positions=positions)
 
     def flow(self, slots=(4, 1, 3), extra=(), *, positions=(1, 2, 3),
-             confirm_frames=1, start_aligned=True):
+             confirm_frames=1):
         protocol = StackSTM32Protocol()
         protocol._connected = True
         protocol._serial = Mock(is_open=True, write=Mock(side_effect=len))
         flow = StackPlaceFlow(self.args(slots, extra, positions), protocol, emit=Mock())
-        if start_aligned:
-            flow.phase = 'SEND'
         if confirm_frames is not None:
             flow.target_filter.confirm_frames = confirm_frames
         return flow, protocol
@@ -157,44 +155,19 @@ class StackPlaceLogicTest(unittest.TestCase):
                     if dx == dy == 0:
                         self.assertEqual(xyz[:2], (0., 0.))
 
-    def test_centers_ring_two_base_then_sends_ring_one_base(self):
-        flow, protocol = self.flow(start_aligned=False)
-        self.assertEqual(flow.detection_color, 3)
-        protocol.on_mcu_state(McuState(8, 5, 0, 1, 0, 0, 0, 0, 0))
-        for seq in range(250, 257):
+    def test_start_and_restart_send_first_base_without_mcu_alignment(self):
+        flow, protocol = self.flow()
+        for seq in (257, 260):
+            self.assertEqual((flow.phase, flow.target_ring, flow.detection_color), ('SEND', 1, 1))
+            protocol._serial.write.reset_mock()
+            flow.step(self.candidate(color=3))
+            self.assertEqual(self.frames(protocol), [])
+            flow.step(self.candidate() + self.candidate(color=3), frame_seq=seq)
+            self.assertEqual(self.payload(self.frames(protocol)[-1])[:6], (seq & 255, 1, 0x41, 2, 12, -50))
             protocol.is_crane_done = True
-            flow.step(self.candidate() + [(dict(color_id=3, cx=960., cy=540.), (0., 0., 375.))],
-                      frame_seq=seq)
-            frame = self.frames(protocol, visible_only=False)[-1]
-            self.assertEqual(self.payload(frame)[0:4], (seq & 0xff, 1, 0x41, 3))
-            self.assertFalse(protocol.is_crane_done)
-            self.assertIsNone(flow.sent_at)
-            self.assertEqual(flow.place_count, 0)
-            self.assertEqual(flow.phase, 'ALIGN')
-        protocol.on_mcu_state(McuState(8, 4, 1, 1, 0, 0, 0, 0, 0))
-        self.assertEqual(flow.phase, 'ALIGN')
-        protocol.on_mcu_state(McuState(8, 5, 1, 1, 0, 0, 0, 0, 0))
-        self.assertEqual(flow.phase, 'SEND')
-        self.assertEqual(flow.detection_color, 1)
-        flow.step(self.candidate(), frame_seq=257)
-        self.assertEqual(self.payload(self.frames(protocol)[-1])[0:6], (1, 1, 0x41, 2, 12, -50))
-        self.assertEqual(flow.phase, 'WAIT_DONE')
-
-    def test_alignment_continues_to_send_every_frame_until_s1(self):
-        flow, protocol = self.flow(start_aligned=False)
-        for seq in range(20):
-            flow.step(self.candidate(color=3), frame_seq=seq)
-        frames = self.frames(protocol, visible_only=False)
-        self.assertEqual(len(frames), 20)
-        self.assertTrue(all(self.payload(f)[2:4] == (0x41, 3) for f in frames))
-        self.assertEqual(flow.phase, 'ALIGN')
-        self.assertIn('streaming, waiting MCU S1', flow.reason)
-        flow.step([(dict(color_id=3, cx=20., cy=20.,
-                         coordinate_error='box touches frame/ROI boundary'), None)])
-        self.assertIn('box touches frame/ROI boundary', flow.reason)
-        self.assertIn('waiting MCU S1', flow.reason)
-        self.assertTrue(self.frames(protocol, visible_only=False)[-1][4] & 1)
-        self.assertIn('predict', flow.reason)
+            flow.step([])
+            self.assertEqual(flow.target_ring, 2)
+            flow.restart()
 
     def test_0x35_uses_label_and_job_after_coordinate_confirmation(self):
         flow, protocol = self.flow(confirm_frames=None)
@@ -219,7 +192,7 @@ class StackPlaceLogicTest(unittest.TestCase):
         self.assertIn('predict', flow.reason)
         self.assertEqual(flow.phase, 'WAIT_DONE')
 
-    def test_after_alignment_first_target_away_from_deadzone_accepts_completion(self):
+    def test_first_target_away_from_deadzone_accepts_completion(self):
         flow, protocol = self.flow()
         flow.step(self.candidate(x=300.))
         self.assertEqual(flow.phase, 'WAIT_DONE')
@@ -237,18 +210,18 @@ class StackPlaceLogicTest(unittest.TestCase):
             self.assertIsNone(flow.sent_at)
             self.assertFalse(self.frames(protocol))
 
-    def test_prediction_expires_and_does_not_cross_s1_or_color_change(self):
-        flow, protocol = self.flow(start_aligned=False)
+    def test_prediction_expires_and_does_not_cross_restart_or_color_change(self):
+        flow, protocol = self.flow()
         flow.clock = Mock(return_value=10.)
-        flow.step(self.candidate(color=3))
+        flow.step(self.candidate())
         flow.clock.return_value = 10.2
         flow.step([])
         self.assertTrue(self.frames(protocol, visible_only=False)[-1][4] & 1)
         flow.clock.return_value = 10.51
         flow.step([])
         self.assertEqual(len(self.frames(protocol, visible_only=False)), 2)
-        flow.step(self.candidate(color=3))
-        protocol.on_mcu_state(McuState(8, 5, 1, 1, 0, 0, 0, 0, 0))
+        flow.step(self.candidate())
+        flow.restart()
         flow.step([])
         self.assertEqual(flow.phase, 'SEND')
         self.assertEqual(len(self.frames(protocol, visible_only=False)), 3)
@@ -309,7 +282,6 @@ class StackPlaceLogicTest(unittest.TestCase):
         logs = []
         flow = StackPlaceFlow(args, DryRunProtocol(),
                              emit=Mock(), serial_log=logs.append)
-        flow.phase = 'SEND'
         for _ in range(3):
             flow.step(self.candidate())
         self.assertEqual(flow.phase, 'WAIT_DONE')

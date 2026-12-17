@@ -1,0 +1,27 @@
+{
+  "backend": "tiny_digit_ensemble",
+  "classes": [
+    0,
+    1,
+    2,
+    3
+  ],
+  "input_channels": 2,
+  "input_size": 64,
+  "preprocessing": "ring_context_and_all_ink_v2",
+  "threshold": 0.92,
+  "thresholds": {
+    "1": 0.92,
+    "2": 0.92,
+    "3": 0.92
+  },
+  "margin": 0.35,
+  "models": [
+    {
+      "file": "digit_83.onnx",
+      "sha256": "568985b7291446f103dc7029a1afbd0471c1ae1ae132fa8e3a854d5137933bbe",
+      "size": 436047
+    }
+  ],
+  "training_data": "v5 digit_83 fine-tuned with 293 reviewed December crops (154 train, 74 calibration, 65 test), historical field crops and motion augmentation; 20 epochs, temperature 0.9"
+}

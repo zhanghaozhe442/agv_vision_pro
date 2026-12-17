@@ -59,7 +59,7 @@ task:
   qr_search_max: 10                       # 扫码搜索最大次数
 
 ring_place_grab:
-  DEADZONE: [10.0, 10.0]             # 2 号参考目标对中死区全宽、全高 (每轴 ±5 px)
+  DEADZONE: [10.0, 10.0]             # 旧版死区配置，按指令码发送环位时不使用
 
 turntable_vision:
   # 主相机原图三个 [x,y]，左上为 [0,0]。填入后强制复核，三个点必须全部有效。

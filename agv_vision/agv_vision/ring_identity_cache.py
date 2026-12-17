@@ -12,7 +12,7 @@ from agv_vision.ring_digit_reader import RingDigitReader
 
 def default_digit_model_dir():
     from agv_vision.paths import package_share
-    return str(package_share() / 'models/ring_digit_cnn_v5')
+    return str(package_share() / 'models/ring_digit_cnn_v6')
 
 
 class CachedRingTracker(NumberedRingTracker):

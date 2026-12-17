@@ -2,7 +2,7 @@
 """同色两层码垛。按第一轮实际环色映射，从物理环 1 到 3 逐件码垛。
 
 逐帧发 0x35（station=5，type=4，label 为车上取料槽号），收到本件 0x43 后推进。
-由下位机按当前目标完成转盘转位和放置。
+由下位机根据当前底块的实时坐标完成车体微调、转盘转位和放置。
 --dry-run 预演发送和反馈，--preview-only 只显示相机。
 按 s 保存无标记原图，按 q 退出。
 
@@ -12,10 +12,12 @@ ROS2串口日志 (source ROS2环境后自动启用，也可加 --ros):
 """
 
 import argparse
+from functools import wraps
 import math
 import os
 from pathlib import Path
 import sys
+import threading
 import time
 
 # 直接运行脚本时，优先从同一份源码加载 agv_vision。
@@ -30,12 +32,11 @@ from agv_vision.runtime_config import get_section
 from agv_vision.serial_protocol import STM32Protocol, VisionObservationMixin
 from agv_vision.tasks import parse_order_args
 from agv_vision.tasks.manual_step import RESTART_KEYS, STEP_KEYS, StepGuard
-from agv_vision.tasks.ring_centering import CENTER_RING, RingCentering, serialized
 from agv_vision.tasks.target_prediction import TimedKalmanFilter
 PROJECT_DIR = package_share()
 COLORS = {1: 'red', 2: 'yellow', 3: 'blue', 4: 'green',
           5: 'black', 6: 'lightblue'}
-VISION_PHASES = ('ALIGN', 'SEND', 'WAIT_DONE')
+VISION_PHASES = ('SEND', 'WAIT_DONE')
 PREVIEW_TITLE = 'Stack place 1 -> 2 -> 3'
 
 
@@ -169,11 +170,21 @@ class DryRunProtocol(VisionObservationMixin):
         pass
 
 
+def serialized(method):
+    """串口回调与图像处理共享码垛步骤，允许 step 内部消费完成反馈。"""
+    @wraps(method)
+    def locked(self, *args, **kwargs):
+        with self._state_lock:
+            return method(self, *args, **kwargs)
+    return locked
+
+
 class StackPlaceFlow:
     """按物理环 1→2→3 发送底块观测并等待 0x43。"""
 
     def __init__(self, args, protocol, emit=print, clock=time.monotonic,
                  serial_log=None):
+        self._state_lock = threading.RLock()
         self.args = args
         self.protocol = protocol
         self.emit = emit
@@ -185,37 +196,23 @@ class StackPlaceFlow:
         self.yaw_filter = RingYawFilter()
         self.target_filter = DetectionFilter(response=1)
         self.target_prediction = TimedKalmanFilter(self.target_filter.jump_mm, 0.5)
-        self.centering = RingCentering(5)
         self.step_guard = StepGuard()
         width, height = MAIN_CAMERA_SIZES[args.res]
         self.reference_px = (width // 2, height // 2)
         self.yaw_angle = 0.0
         self.index = 0
-        self.phase = 'ALIGN'
+        self.phase = 'SEND'
         self.xyz = None
         self.point = None
         self.sent_at = None
-        self.reason = 'waiting for base block on ring2'
+        self.reason = 'waiting for base block on ring1'
         self.raw_count = 0
         self.place_count = 0
         self.resume_phase = None
         self.disconnected_at = None
         self.next_connect_at = None
         self.pending_done = False
-        self.protocol.on_mcu_state = self._on_mcu_state
         self.protocol.on_crane_done = self._consume_done
-
-    @serialized
-    def _on_mcu_state(self, state):
-        if self.phase == 'ALIGN' and self.centering.update(state):
-            self._start_teaching()
-
-    def _start_teaching(self):
-        self.protocol.is_crane_done = False
-        self.phase = 'SEND'
-        self.target_filter.reset()
-        self.target_prediction.reset()
-        self.reject('S1: waiting for ring1 base block')
 
     @serialized
     def _consume_done(self):
@@ -247,7 +244,7 @@ class StackPlaceFlow:
 
     @property
     def detection_color(self):
-        return self.ring_colors[CENTER_RING - 1] if self.phase == 'ALIGN' else self.color
+        return self.color
 
     def reject(self, reason):
         self.xyz = self.point = None
@@ -279,8 +276,6 @@ class StackPlaceFlow:
             self.yaw_filter.reset()
             self.target_filter.reset()
             self.target_prediction.reset()
-            if self.resume_phase == 'ALIGN':
-                self.centering.reset()
             self.yaw_angle = 0.0
             self._log_serial('SERIAL_DISCONNECTED ' + reason)
             self.emit('[WAIT_SERIAL] %s; retry every 2s' % reason)
@@ -351,19 +346,18 @@ class StackPlaceFlow:
 
     @serialized
     def restart(self):
-        self.phase = 'ALIGN'
+        self.phase = 'SEND'
         self.index = self.place_count = self.raw_count = 0
         self.sent_at = None
         self.resume_phase = self.disconnected_at = self.next_connect_at = None
         self.pending_done = self.protocol.is_crane_done = False
-        self.centering.reset()
         self.step_guard = StepGuard()
         self.yaw_filter.reset()
         self.target_filter.reset()
         self.target_prediction.reset()
         self.yaw_angle = 0.0
-        self.reject('restart: waiting for base block on ring2')
-        self.emit('[RESTART] 码垛从 2 号底块对中开始')
+        self.reject('restart: waiting for base block on ring1')
+        self.emit('[RESTART] 码垛从 1 号环开始')
 
     @serialized
     def step(self, candidates, ring_result=None, frame_seq=None):
@@ -390,10 +384,9 @@ class StackPlaceFlow:
         if not waiting:
             self.protocol.is_crane_done = False  # 清除等待阶段以外的旧反馈。
 
-        centering = self.phase == 'ALIGN'
-        ring = CENTER_RING if centering else self.target_ring
-        color = self.detection_color
-        slot = self.args.slot_colors.index(color) + 1
+        ring = self.target_ring
+        color = self.color
+        slot = self.slot
         self.yaw_angle = self.yaw_filter.update(ring_result or {})
         same_color = [(m, xyz) for m, xyz in candidates if m.get('color_id') == color]
         target = self._select_base_block(same_color, ring)
@@ -427,21 +420,6 @@ class StackPlaceFlow:
             self._log_serial(f'TX_FAILED VISION_OBS(0x35) job={self.placement} color={color} xy={xy}')
             self._wait_for_serial('VISION_OBS(0x35) write failed')
             return
-        if centering:
-            point = target[0] if target is not None and xyz is not None else None
-            self.point, self.xyz = point, xyz
-            if xyz is not None:
-                self.reason = (f'ring2 base color={color}: XY=({xyz[0]:.1f},{xyz[1]:.1f})mm; '
-                               f'{"predict; " + self.reason if predicted else "streaming"}, waiting MCU S1')
-            elif target is not None:
-                self.reason = f'ring2 base color={color}: confirming base block; waiting MCU S1'
-            else:
-                self.reason += f'; align color={color}, waiting MCU S1'
-            self.protocol.is_crane_done = False
-            if xyz is not None:
-                self.raw_count += 1
-                self._log_serial(f'TX VISION_OBS(0x35) align ring={ring} slot={slot} xy={xy}')
-            return
         if xyz is None:
             if target is not None:
                 self.reject(f'ring={self.target_ring}: confirming base block')
@@ -466,11 +444,7 @@ class StackPlaceFlow:
 
     @serialized
     def simulate_done(self):
-        if self.phase == 'ALIGN':
-            self.centering.active = False
-            self._start_teaching()
-            self.emit('[MANUAL] 跳过对中，开始码垛第 1 件')
-        elif self.phase in ('SEND', 'WAIT_DONE') and self.step_guard.accept(manual=True):
+        if self.phase in ('SEND', 'WAIT_DONE') and self.step_guard.accept(manual=True):
             self._log_serial(f'MANUAL step ring={self.target_ring}')
             if self.args.dry_run:
                 self._log_serial('RX crane_done(0x43) simulated')
@@ -637,15 +611,15 @@ def run(args):
             slot_order = [args.slot_colors.index(c) + 1 for c in flow.ring_colors]
             print('车上同色槽位顺序: ' + ' -> '.join(map(str, slot_order)))
             if args.manual_step:
-                print('手动预演：实时相机，串口关闭。按 c/空格首次跳过对中，之后每次推进一件，q 退出')
+                print('手动预演：实时相机，串口关闭。按 c/空格每次推进一件，q 退出')
             else:
                 print('逐帧发送 0x35 底块观测，收到 0x43 推进当前件')
-            print('按 r 重启码垛视觉流程，重新对中 2 号底块')
+            print('按 r 重启码垛视觉流程，从 1 号环开始')
         print('camera=%s %dx%d GUI=%s mode=%s' %
               (camera, width, height, gui, 'preview' if args.preview_only else
                'dry-run' if args.dry_run else 'serial'))
         if not args.manual_step:
-            print('q 退出，c/空格在对中时进入 S1，之后每次推进一件')
+            print('q 退出，c/空格每次推进一件')
         started = last_status = time.monotonic()
         with TerminalKeyboard(not gui) as keyboard:
             while not flow or flow.phase not in ('DONE', 'ERROR'):

@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """粗加工放置与抓回。
 
-按任务顺序逐帧发送 0x35，放置观测固定使用 2 号环，抓回观测使用车上存料槽号。
+按任务顺序逐帧发送 0x35，放置观测使用指令码指定的物理环号；
+抓回先锁定 2 号中心环对应物块并发坐标，收到 0x43 后再按任务码顺序使用车上存料槽号抓回。
 收到本件 0x43 后推进，由下位机负责对准和抓放。
 
 用法:
@@ -53,7 +54,7 @@ from agv_vision.camera_modes import DEFAULT_MAIN_CAMERA_RES, MAIN_CAMERA_SIZES
 from agv_vision.coord_converter import CoordConverter, INTRINSICS, calibration_pixel_scale
 from agv_vision.detection_filter import DetectionFilter, RingYawFilter, KalmanFilter
 from agv_vision.tasks.manual_step import RESTART_KEYS, STEP_KEYS, StepGuard
-from agv_vision.tasks.ring_centering import CENTER_RING, RingCentering, serialized
+from agv_vision.tasks.ring_feedback import RingFeedback, serialized
 from agv_vision.tasks.target_prediction import TimedKalmanFilter
 from agv_vision.tasks.web_view import (
     PREVIEW_WIDTH, TerminalKeyboard, WebViewer, display_available,
@@ -78,6 +79,7 @@ GRAB_ENGINE = material_engine_path()
 PHASE_PLACE = 'place'
 PHASE_GRAB = 'grab'
 PHASE_DONE = 'done'
+CENTER_RING = 2
 
 
 def parse_args(argv, *, ros_entry=False):
@@ -108,7 +110,7 @@ def parse_args(argv, *, ros_entry=False):
     p.add_argument('--res', type=int, choices=MAIN_CAMERA_SIZES, default=DEFAULT_MAIN_CAMERA_RES,
                    help='分辨率宽度 (配置默认 %(default)s)')
     p.add_argument('--timeout', type=float, default=0.0,
-                   help='首次成功发送当前件坐标后等待 crane_done 的超时秒数, '
+                   help='每件等待 crane_done 的超时秒数，放置首件和抓回各件从首次发送有效坐标起计时, '
                         '0=不限 (默认0)')
     p.add_argument('--ring-id-mode', choices=('digits', 'tracking'), default='digits',
                    help='环号来源：默认识别环内印刷数字；tracking仅保留旧版调试')
@@ -311,21 +313,23 @@ class RingPlaceGrabTest:
         self.web = None
         self.yaw_filter = RingYawFilter()
         self.target_filter = DetectionFilter()
-        self.centering = RingCentering(2)
+        self.feedback = RingFeedback(station=2)
         self.step_guard = StepGuard()
         self.grab_filter = DetectionFilter(response=1)
         self.grab_kalman = TimedKalmanFilter(
             self.grab_filter.jump_mm, GRAB_PREDICTION_SEC, nominal_fps=CAMERA_FPS)
 
-        # 阶段: 放完本批三个任务色，再按本批任务色顺序逐一抓回。
+        # 阶段: 放完本批三个任务色，先锁定 2 号中心物块，再按本批任务色顺序逐一抓回。
         self.phase = PHASE_PLACE
         self.place_idx = 0
         self.grab_idx = 0
+        self._grab_centering = False
         self.place_order = tuple(args.positions)
         self.place_colors = args.colors
         self.ring_colors = dict(zip(self.place_order, self.place_colors))
         self.grab_colors = list(self.place_colors)
         self.grab_order = self.place_order
+        self.center_grab_slot = self.grab_order.index(CENTER_RING) + 1
         self.target_ring = self.place_order[0]
         self.place_count = 0
         self.grab_count = 0
@@ -342,9 +346,8 @@ class RingPlaceGrabTest:
         self._waiting_done = False
 
         if args.phase == PHASE_GRAB:
-            self.phase = PHASE_GRAB
             self.place_count = len(self.place_order)
-            self.target_ring = self.grab_order[0]
+            self._enter_grab_phase()
 
         # 集成模式接收 ROS 图像和共享协议；独立测试仍自行打开相机。
         if protocol is not None:
@@ -506,6 +509,9 @@ class RingPlaceGrabTest:
             depth_mm=getattr(self, '_slot_depths', {}).get(ring),
             reference_px=(self.detector.center_x, self.detector.center_y))
         if sent and target is not None:
+            if self._send_t0 is None:
+                self._send_t0 = time.time()
+                self._waiting_done = True
             self.cc_count += 1
             self._ros_log(f'TX 0x35 job={self.place_idx + 1} ring={ring} xy={target} yaw={yaw:.2f}')
 
@@ -514,17 +520,7 @@ class RingPlaceGrabTest:
     @serialized
     def _on_mcu_state(self, state):
         if self.phase == PHASE_PLACE:
-            self.centering.record_state(state)
-
-    def _finish_centering(self, source):
-        self.centering.active = False
-        self.stm32.is_crane_done = False
-        self._reset_ring_state()
-        self._waiting_done = True
-        self._send_t0 = time.time()
-        self._reason = f'ring{self.target_ring}: job={self.place_idx + 1} waiting 0x43'
-        self._ros_log(f'{source} 2 号环对中完成，开始按任务码发送环{self.target_ring}')
-        print(f'✅ [放置] 2 号环对中完成 ({source})，开始按任务码发送物理环{self.target_ring}')
+            self.feedback.record_state(state)
 
     @serialized
     def _consume_step_done(self):
@@ -532,31 +528,34 @@ class RingPlaceGrabTest:
             return False
         self.stm32.is_crane_done = False
         if self.phase == PHASE_PLACE:
-            if not self.centering.accept_crane_done(self.place_count):
+            if not self._waiting_done:
+                self._ros_log('尚未发送首件坐标，忽略 0x43')
+                return False
+            if not self.feedback.accept_crane_done(self.place_count):
                 self._ros_log('忽略重复的 0x43')
                 return False
             if not self.step_guard.accept(manual=False):
                 return False
-            if self.centering.active:
-                self._finish_centering('RX 0x43')
-                return True
             self._on_step_done('放置')
         elif self.phase == PHASE_GRAB and self._waiting_done:
             if not self.step_guard.accept(manual=False):
                 return False
+            if self._grab_centering:
+                self._finish_grab_centering('RX 0x43')
+                return True
             self._on_step_done('抓取')
         else:
             return False
         return True
 
     def step_place(self, result, slot_mm):
-        """先锁定 2 号环，收到 0x43 后按任务码依次发送各环坐标。"""
+        """按指令码依次发送各环坐标，收到 0x43 后推进一件。"""
         if self._consume_step_done():
             return
-        ring = CENTER_RING if self.centering.active else self.target_ring
+        ring = self.target_ring
         self._stream_place_target(result, slot_mm, ring)
-        self._reason = ('ring2: waiting 0x43' if self.centering.active
-                        else f'ring{ring}: job={self.place_idx + 1} waiting 0x43')
+        status = 'waiting 0x43' if self._waiting_done else 'waiting for target'
+        self._reason = f'ring{ring}: job={self.place_idx + 1} {status}'
         if self._consume_step_done():
             return
         self._check_timeout('放置')
@@ -587,14 +586,32 @@ class RingPlaceGrabTest:
             return None
         return box, xyz
 
+    def _enter_grab_phase(self):
+        self.phase = PHASE_GRAB
+        self.grab_idx = 0
+        self._grab_centering = True
+        self.target_ring = CENTER_RING
+
+    def _finish_grab_centering(self, source):
+        self._grab_centering = False
+        self.grab_idx = 0
+        self.target_ring = self.grab_order[0]
+        self._reset_ring_state()
+        self._reason = f'grab ring{self.target_ring}: waiting for target'
+        self._ros_log(f'{source} 中心物块锁定完成，开始按任务码顺序抓回环{self.target_ring}')
+        next_step = '等待手动推进' if self.manual_step else '发送当前目标坐标并等待0x43'
+        print(f'✅ [抓回] 中心物块(物理环{CENTER_RING})锁定完成 ({source})，'
+              f'开始按任务码顺序抓回物理环{self.target_ring}，{next_step}')
+
     def step_grab(self, frame):
-        """观测当前任务颜色，收到 0x43 后换色。"""
+        """先锁定中心物块(2号环)并发坐标，收到 0x43 后按任务码顺序抓回。"""
         if self._consume_step_done():
             return
 
         self.last_mm = None
         self._materials = self.material_detector.detect_all(frame)
-        color = self.ring_colors[self.target_ring]
+        ring = CENTER_RING if self._grab_centering else self.target_ring
+        color = self.ring_colors[ring]
         candidates = self._grab_candidates(color)
         target = self._grab_material(frame, color, candidates)
         now = time.monotonic()
@@ -614,23 +631,32 @@ class RingPlaceGrabTest:
         predicted = measurement is None and xyz is not None
         xy = xyz[:2] if xyz is not None else None
         box = candidates[0].get('box') if candidates and not predicted else None
-        slot = self.grab_idx + 1
-        sent = self.stm32.observe(3, slot, 3, slot, xy=xy, box=box,
+        if self._grab_centering:
+            job = 0
+            slot = self.center_grab_slot
+        else:
+            job = self.grab_idx + 1
+            slot = job
+        sent = self.stm32.observe(3, job, 3, slot, xy=xy, box=box,
                                   matches=len(candidates), depth_mm=xyz[2] if xyz is not None else None)
         if xy is not None:
             self.last_mm = xy
             source = ' predict' if predicted else ''
-            self._reason = f'color {color} 0x35{source} ({xy[0]:.1f},{xy[1]:.1f})mm'
+            prefix = f'center(ring{CENTER_RING}) ' if self._grab_centering else ''
+            self._reason = f'{prefix}color {color} 0x35{source} ({xy[0]:.1f},{xy[1]:.1f})mm'
             if sent:
-                self._ros_log(f'TX 0x35 job={self.grab_idx + 1} slot={slot} color={color} xy={xy}{source}')
+                self._ros_log(f'TX 0x35 job={job} slot={slot} color={color} xy={xy}{source}')
                 if not predicted and not self._waiting_done:
                     self._waiting_done = True
                     self._send_t0 = time.time()
-                    print(f'✅ [抓取] 物理环{self.target_ring} 坐标已发送，等待0x43')
+                    if self._grab_centering:
+                        print(f'✅ [抓回对中] 中心物块(物理环{CENTER_RING}, 槽{slot}) 坐标已发送，等待0x43')
+                    else:
+                        print(f'✅ [抓取] 物理环{self.target_ring} 坐标已发送，等待0x43')
         elif target is not None:
             self._reason = f'color {color}: confirming position'
 
-        self._check_timeout('抓取')
+        self._check_timeout('抓回对中' if self._grab_centering else '抓取')
 
     def _check_timeout(self, tag):
         if self.args.timeout > 0 and self._send_t0 is not None:
@@ -647,13 +673,11 @@ class RingPlaceGrabTest:
             self.place_count += 1
             self.place_idx += 1          # i++
             if self.place_idx >= len(self.place_order):
-                self.phase = PHASE_GRAB
-                self.grab_idx = 0
-                self.target_ring = self.grab_order[0]
+                self._enter_grab_phase()
                 self._reset_ring_state()
-                self._reason = 'all placed, waiting for grab target'
-                print('🎉 1/2/3 号圆环全部放置完成, 进入抓取阶段 '
-                      f'(物理环{self.target_ring})')
+                self._reason = f'all placed, locking center ring{CENTER_RING}'
+                print('🎉 1/2/3 号圆环全部放置完成, 进入抓回阶段: '
+                      f'先锁定中心物块 (物理环{CENTER_RING})')
                 return
             self.target_ring = self.place_order[self.place_idx]
             self._reset_ring_state()
@@ -681,8 +705,11 @@ class RingPlaceGrabTest:
     @serialized
     def simulate_done(self):
         if self.phase in (PHASE_PLACE, PHASE_GRAB) and self.step_guard.accept(manual=True):
-            if self.phase == PHASE_PLACE and self.centering.active:
-                self._finish_centering('MANUAL')
+            if self.phase == PHASE_GRAB and self._grab_centering:
+                message = f'手动推进 抓回中心物块 环{CENTER_RING}'
+                print(message)
+                self._ros_log(message)
+                self._finish_grab_centering('MANUAL')
                 return
             tag = '放置' if self.phase == PHASE_PLACE else '抓取'
             message = f'手动推进 {tag} 环{self.target_ring}'
@@ -708,12 +735,13 @@ class RingPlaceGrabTest:
         restart_grab = current_phase and self.phase == PHASE_GRAB
         self.grab_count = self.grab_idx = 0
         if restart_grab:
-            self.target_ring = self.grab_order[0]
+            self._enter_grab_phase()
         else:
             self.phase = PHASE_PLACE
             self.place_count = self.place_idx = 0
+            self._grab_centering = False
             self.target_ring = self.place_order[0]
-            self.centering.reset()
+            self.feedback.reset()
         self.stm32.is_crane_done = False
         if self.identity is not None:
             self.identity.reset()
@@ -724,8 +752,9 @@ class RingPlaceGrabTest:
         self._last_result, self._last_slots = {}, {}
         self._slot_px, self._slot_depths, self._slot_labels = {}, {}, []
         self._slot_tracking_status = ''
-        self._reason = 'restart: waiting for first grab target' if restart_grab else 'restart: centering ring2'
-        print('🔄 重新开始: 抓回第 1 件' if restart_grab else '🔄 重新开始: 先对中 2 号环')
+        self._reason = f'restart: {self.phase} ring{self.target_ring}'
+        label = '抓回中心物块' if restart_grab else '放置第 1 件'
+        print(f'🔄 重新开始: {label}，物理环{self.target_ring}')
 
     @serialized
     def step_frame(self, frame, frame_seq=None):
@@ -837,10 +866,13 @@ class RingPlaceGrabTest:
             self.material_detector.draw_overlay(display, self._materials,
                                                 target_color_id=self.ring_colors[self.target_ring])
 
-        tag = {'place': 'PLACE 0x35', 'grab': 'GRAB 0x35', 'done': 'DONE'}[self.phase]
+        if self.phase == PHASE_GRAB and self._grab_centering:
+            tag = 'GRAB CENTER 0x35'
+        else:
+            tag = {'place': 'PLACE 0x35', 'grab': 'GRAB 0x35', 'done': 'DONE'}[self.phase]
         color = {'place': (0, 255, 255), 'grab': (255, 0, 255),
                  'done': (0, 255, 0)}[self.phase]
-        ring = CENTER_RING if (self.phase == PHASE_PLACE and self.centering.active) else self.target_ring
+        ring = self.target_ring
         cv2.putText(display,
                     f'[{tag}] ring={ring} '
                     f'placed={self.place_count} grabbed={self.grab_count}',
@@ -920,7 +952,7 @@ class RingPlaceGrabTest:
         print(f'✅ 摄像头: {self.cam_idx} {self.width}x{self.height}')
         print(f'抓回模型 {self.args.model} ({getattr(self.material_detector, "backend", "hsv")})')
         print(f'✅ 放置顺序: {self.place_order} | '
-              f'抓取物理环位: {self.grab_order}，环号模式={self.args.ring_id_mode} '
+              f'抓取物理环位: 先中心环{CENTER_RING}再 {self.grab_order}，环号模式={self.args.ring_id_mode} '
               f'(radius {self.args.min_radius}-{self.args.max_radius})')
         if self.capture is not None:
             print('预演模式，串口关闭。按 c/空格推进一件，r 重置，q 退出')

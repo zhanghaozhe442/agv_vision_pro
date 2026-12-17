@@ -78,8 +78,8 @@ class TaskScriptEntrypointTests(unittest.TestCase):
         frame = np.zeros((480, 640, 3), dtype=np.uint8)
         for task, factory, extra, count_field, expected in (
                 (turntable_grab, turntable_grab.MergeTurntableLoop, [], 'done_count', 2),
-                (ring_place_grab, ring_place_grab.RingPlaceGrabTest, ['--ring-id-mode', 'tracking'], 'place_count', 1),
-                (ring_place, ring_place.RingPlaceTest, [], 'place_count', 1)):
+                (ring_place_grab, ring_place_grab.RingPlaceGrabTest, ['--ring-id-mode', 'tracking'], 'place_count', 2),
+                (ring_place, ring_place.RingPlaceTest, [], 'place_count', 2)):
             with self.subTest(task=task.__name__):
                 protocol = STM32Protocol()
                 protocol._connected = True
@@ -127,7 +127,7 @@ class TaskScriptEntrypointTests(unittest.TestCase):
         no_material = Mock(detect_all=Mock(return_value=[]))
         for task, factory, extra, steps, count_field in (
                 (turntable_grab, turntable_grab.MergeTurntableLoop, [], 3, 'done_count'),
-                (ring_place, ring_place.RingPlaceTest, [], 4, 'place_count'),
+                (ring_place, ring_place.RingPlaceTest, [], 3, 'place_count'),
                 (ring_place_grab, ring_place_grab.RingPlaceGrabTest,
                  ['--ring-id-mode', 'tracking', '--headless'], 7, 'grab_count')):
             with self.subTest(task=task.__name__):
@@ -163,8 +163,6 @@ class TaskScriptEntrypointTests(unittest.TestCase):
         ])
         self.assertTrue(args.dry_run)
         flow = stack_place.StackPlaceFlow(args, stack_place.DryRunProtocol(), emit=Mock())
-        flow.step([])
-        flow.simulate_done()
         self.assertEqual((flow.phase, flow.place_count), ('SEND', 0))
         for count in (1, 2, 3):
             flow.step([])

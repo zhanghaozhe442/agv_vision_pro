@@ -36,13 +36,15 @@ class RingPlacementObservationTests(unittest.TestCase):
         connect.assert_not_called()
         self.assertEqual(flow.grab_colors, [2, 1, 4])
         self.assertEqual(flow.grab_order, (3, 1, 2))
-        self.assertEqual((flow.phase, flow.place_count, flow.target_ring), ('grab', 3, 3))
+        self.assertEqual((flow.phase, flow.place_count, flow.target_ring), ('grab', 3, 2))
+        self.assertTrue(flow._grab_centering)
         self.assertFalse(flow.detector.color_detect)
         self.assertEqual(flow.identity.tracker.memory_seconds, 6.)
         flow.identity.labels = ['2']
         flow.restart()
         self.assertEqual(flow.identity.labels, [])
         self.assertEqual(flow.phase, 'place')
+        self.assertFalse(flow._grab_centering)
 
     def test_image_replay_outputs_observations_without_opening_hardware(self):
         with TemporaryDirectory() as folder:
@@ -103,9 +105,9 @@ class RingPlacementObservationTests(unittest.TestCase):
             detector.process_frame(frame)
             self.assertEqual(detect.call_args.args[0].shape, (540, 960))
 
-    def make_flow(self, mode='digits'):
+    def make_flow(self, mode='digits', batch=1):
         args = ring_place_grab.parse_args([
-            '--order', '412+312+214+123',
+            '--order', '412+312+214+123', '--batch', str(batch),
             '--ring-id-mode', mode, '--res', '640',
         ])
         protocol = STM32Protocol()
@@ -148,73 +150,63 @@ class RingPlacementObservationTests(unittest.TestCase):
         self.assertEqual(reserved, 0)
         return seq, job, type_flags, label, x, y, yaw, station
 
-    def test_both_id_modes_lock_ring_two_then_follow_task_order_on_crane_done(self):
+    def test_both_id_modes_follow_task_order_from_first_observation(self):
+        rings = {1: (230, 225), 2: (320, 240), 3: (410, 255)}
         for mode in ('tracking', 'digits'):
             with self.subTest(mode=mode):
                 flow, protocol, observations = self.make_flow(mode)
-                def state(case, job=1, done=0):
-                    protocol.on_mcu_state(McuState(4, 2, case, job, done, 0, 0, 0, 0))
 
                 def complete():
                     protocol._parse_rx_buffer(bytearray(protocol.RESP_CRANE_DONE))
 
-                rings = {1: (230, 225), 2: (320, 240), 3: (410, 255)}
-                state(0)
-                for _ in range(8):
-                    self.observe_rings(flow, observations, {3: (410, 255), 2: (320, 240)})
-                self.assertEqual(self.last_observation(protocol), (8, 1, 0x21, 2, 0, 0, 700, 2))
-                self.assertTrue(flow.centering.active)
-                state(2)
-                self.assertTrue(flow.centering.active)
-                with patch('agv_vision.tasks.ring_centering.time.monotonic', return_value=10.) as clock:
-                    complete()
-                    complete()
-                    self.assertFalse(flow.centering.active)
-                    self.assertEqual((flow.place_count, flow.target_ring), (0, 3))
-                    self.assertTrue(flow._waiting_done)
-
-                    for _ in range(2):
-                        self.observe_rings(flow, observations, rings)
-                    self.assertEqual(self.last_observation(protocol)[1:4], (1, 0x21, 3))
-
-                    clock.return_value += 0.2
-                    complete()
-                    self.assertEqual((flow.place_count, flow.target_ring), (1, 1))
-                    for _ in range(2):
-                        self.observe_rings(flow, observations, rings)
-                    self.assertEqual(self.last_observation(protocol)[1:4], (2, 0x21, 1))
-
-                    clock.return_value += 0.2
-                    complete()
-                    self.assertEqual((flow.place_count, flow.target_ring), (2, 2))
-                    for _ in range(2):
-                        self.observe_rings(flow, observations, rings)
-                    self.assertEqual(self.last_observation(protocol)[1:4], (3, 0x21, 2))
-
-                    clock.return_value += 0.2
-                    complete()
+                protocol.on_mcu_state(McuState(4, 2, 0, 1, 0, 0, 0, 0, 0))
+                for _ in range(3):
+                    self.observe_rings(flow, observations, {2: rings[2]})
+                protocol._serial.write.assert_not_called()
+                with patch('agv_vision.tasks.ring_feedback.time.monotonic', return_value=10.) as clock:
+                    for job, ring in enumerate((3, 1, 2), 1):
+                        for _ in range(2):
+                            self.observe_rings(flow, observations, rings)
+                        packet = self.last_observation(protocol)
+                        self.assertEqual(packet[1:4], (job, 0x21, ring))
+                        self.assertEqual(packet[6:], (700, 2))
+                        self.assertTrue(flow._waiting_done)
+                        complete()
+                        complete()
+                        self.assertEqual(flow.place_count, job)
+                        clock.return_value += 0.2
                 self.assertEqual((flow.place_count, flow.phase), (3, 'grab'))
                 self.assertFalse(flow._waiting_done)
                 flow.restart()
-                self.assertTrue(flow.centering.active)
-                flow.detector.process_frame.reset_mock()
+                self.assertEqual((flow.place_count, flow.target_ring), (0, 3))
                 protocol._serial.write.reset_mock()
-                self.observe_rings(flow, observations, {3: (410, 255)})
-                flow.detector.process_frame.assert_called_once()
+                self.observe_rings(flow, observations, {3: rings[3]})
                 protocol._serial.write.assert_not_called()
+                self.observe_rings(flow, observations, {3: rings[3]})
+                self.assertEqual(self.last_observation(protocol)[1:4], (1, 0x21, 3))
+
+    def test_second_batch_uses_fourth_group_for_placement(self):
+        flow, protocol, observations = self.make_flow(batch=2)
+        rings = {1: (230, 225), 2: (320, 240), 3: (410, 255)}
+        for job, ring in enumerate((1, 2, 3), 1):
+            for _ in range(2):
+                self.observe_rings(flow, observations, rings)
+            self.assertEqual(self.last_observation(protocol)[1:4], (job, 0x21, ring))
+            flow.simulate_done()
+        self.assertEqual((flow.phase, flow.place_count), ('grab', 3))
 
     def test_a_single_ring_position_jump_is_not_transmitted_as_visible(self):
         flow, protocol, observations = self.make_flow()
         original, jumped = (410, 255), (160, 255)
         for point in (original, original, jumped, original):
-            self.observe_rings(flow, observations, {2: point})
+            self.observe_rings(flow, observations, {3: point})
         packets = [call.args[0] for call in protocol._serial.write.call_args_list]
         self.assertEqual([(packet[2], packet[4]) for packet in packets], [(2, 0x21), (4, 0x21)])
         self.assertEqual(packets[0][6:12], packets[1][6:12])
 
     def test_three_misses_require_reconfirmation_of_the_same_ring(self):
         flow, protocol, observations = self.make_flow()
-        target = {2: (410, 255)}
+        target = {3: (410, 255)}
         for positions in (target, target, {}, {}, {}, target, target):
             self.observe_rings(flow, observations, positions)
         packets = [call.args[0] for call in protocol._serial.write.call_args_list]
@@ -227,7 +219,7 @@ class RingPlacementObservationTests(unittest.TestCase):
         flow.cap = Mock()
         flow.cap.read.return_value = (True, frame)
         flow.detector.process_frame.return_value = dict(detected=True, center_x=320, center_y=240)
-        observations.return_value = [dict(slot_id=2, cx=320, cy=240)]
+        observations.return_value = [dict(slot_id=3, cx=320, cy=240)]
         keyboard = Mock(read=Mock(side_effect=(0xFF, ord('q'))))
         with patch.object(ring_place_grab, 'TerminalKeyboard') as terminal:
             terminal.return_value.__enter__.return_value = keyboard
@@ -244,11 +236,13 @@ class RingPlacementObservationTests(unittest.TestCase):
         for mode in ('tracking', 'digits'):
             with self.subTest(mode=mode):
                 flow, protocol, _ = self.make_flow(mode)
-                flow.phase = ring_place_grab.PHASE_GRAB
                 flow.place_count = len(flow.place_order)
+                flow._enter_grab_phase()
                 flow.material_detector.box_width_to_mm.side_effect = lambda box, _: (
                     (box[0] + box[2]) / 2.0 - 320, (box[1] + box[3]) / 2.0 - 240, 400.)
                 frame = np.zeros((480, 640, 3), dtype=np.uint8)
+                center = self.material(2, 330, 245)
+                center_other = self.material(2, 210, 245)
                 first = self.material(4, 410, 255)
                 other = self.material(4, 240, 270)
 
@@ -256,12 +250,28 @@ class RingPlacementObservationTests(unittest.TestCase):
                     flow.material_detector.detect_all.return_value = list(materials)
                     return flow.step_frame(frame)
 
+                # 先锁定中心物块 (2 号环 -> 颜色 2，对应任务槽 3)，发送前忽略旧 0x43。
+                protocol.is_crane_done = True
+                step(center, center_other)
+                self.assertTrue(flow._grab_centering)
+                self.assertEqual(self.last_observation(protocol), (1, 0, 0x34, 3, 0, 0, 0, 3))
+                step(center)
+                self.assertFalse(flow._waiting_done)
+                step(center)
+                self.assertEqual(self.last_observation(protocol), (3, 0, 0x31, 3, 10, 5, 0, 3))
+                self.assertTrue(flow._waiting_done)
+                protocol.is_crane_done = True
+                step()
+                self.assertFalse(flow._grab_centering)
+                self.assertFalse(flow._waiting_done)
+                self.assertEqual((flow.grab_count, flow.target_ring), (0, 3))
+
                 step(first, other)
-                self.assertEqual(self.last_observation(protocol), (1, 1, 0x34, 1, 0, 0, 0, 3))
+                self.assertEqual(self.last_observation(protocol), (5, 1, 0x34, 1, 0, 0, 0, 3))
                 step(first)
                 self.assertFalse(flow._waiting_done)
                 step(first)
-                self.assertEqual(self.last_observation(protocol), (3, 1, 0x31, 1, 90, 15, 0, 3))
+                self.assertEqual(self.last_observation(protocol), (7, 1, 0x31, 1, 90, 15, 0, 3))
                 protocol.is_crane_done = True
                 step()
                 self.assertEqual((flow.grab_count, flow.target_ring), (1, 1))
@@ -270,9 +280,13 @@ class RingPlacementObservationTests(unittest.TestCase):
                 step(second)
                 protocol._serial.write.assert_not_called()
                 step(second)
-                self.assertEqual(self.last_observation(protocol), (6, 2, 0x31, 2, -80, 30, 0, 3))
+                self.assertEqual(self.last_observation(protocol), (10, 2, 0x31, 2, -80, 30, 0, 3))
 
-    def test_ring_place_locks_ring_two_then_follows_task_order_on_crane_done(self):
+                flow.restart(current_phase=True)
+                self.assertEqual((flow.phase, flow._grab_centering, flow.grab_count, flow.target_ring),
+                                 ('grab', True, 0, 2))
+
+    def test_ring_place_follows_task_order_from_first_observation(self):
         args = ring_place.parse_args(['--order', '412+312+214+123', '--res', '640', '--no-ros'])
         protocol = STM32Protocol()
         protocol._connected = True
@@ -288,25 +302,21 @@ class RingPlacementObservationTests(unittest.TestCase):
         def complete():
             protocol._parse_rx_buffer(bytearray(protocol.RESP_CRANE_DONE))
 
-        for _ in range(2):
-            self.observe_rings(flow, observations, rings)
-        self.assertEqual(self.last_observation(protocol)[1:4], (1, 0x21, 2))
-        self.assertEqual(self.last_observation(protocol)[7], 4)
-        self.assertTrue(flow.centering.active)
-
-        with patch('agv_vision.tasks.ring_centering.time.monotonic', return_value=10.) as clock:
-            complete()
-            self.assertFalse(flow.centering.active)
-            self.assertEqual((flow.place_count, flow.target_ring), (0, 3))
-
+        with patch('agv_vision.tasks.ring_feedback.time.monotonic', return_value=10.) as clock:
             for job, expected_ring in ((1, 3), (2, 1), (3, 2)):
                 for _ in range(2):
                     self.observe_rings(flow, observations, rings)
                 self.assertEqual(self.last_observation(protocol)[1:4], (job, 0x21, expected_ring))
+                self.assertEqual(self.last_observation(protocol)[7], 4)
                 clock.return_value += 0.2
+                complete()
                 complete()
                 self.assertEqual(flow.place_count, job)
         self.assertEqual(flow.phase, ring_place.PHASE_DONE)
+        flow.restart()
+        for _ in range(2):
+            self.observe_rings(flow, observations, {3: rings[3]})
+        self.assertEqual(self.last_observation(protocol)[1:4], (1, 0x21, 3))
 
 
 if __name__ == '__main__':

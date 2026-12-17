@@ -243,25 +243,20 @@ class TaskManagerManualTest(unittest.TestCase):
         self.assertEqual(flow.args.first_round_positions, [2, 3, 1])
         self.assertEqual(flow.ring_colors, (2, 4, 5))
         self.assertEqual((flow.target_ring, flow.color, flow.slot), (1, 2, 2))
-        self.assertEqual((flow.phase, flow.detection_color), ('ALIGN', 4))
+        self.assertEqual((flow.phase, flow.detection_color), ('SEND', 2))
         n.pub_serial_cmd.publish.reset_mock()
         cx, cy = 320., 240.
         reference = [(dict(color_id=4, cx=cx, cy=cy), (0., 0., 200.))]
         flow.step(reference)
         n.pub_serial_cmd.publish.assert_not_called()
-        for seq in range(2, 5):
-            flow.step(reference)
-            self.assertEqual(n.pub_serial_cmd.publish.call_args.args[0].data,
-                             f'VISION_OBS {seq} 1 4 1 3 0 0 0 5')
-        self.assertEqual(flow.phase, 'ALIGN')
-        self.mcu_state(5, 1)
+        self.mcu_state(5, 0)
         self.assertEqual((flow.phase, flow.detection_color), ('SEND', 2))
         target = [(dict(color_id=2, cx=50., cy=60.), (10., -20., 200.))]
         n.pub_serial_cmd.publish.reset_mock()
         flow.step(target)
         n.pub_serial_cmd.publish.assert_not_called()
         flow.step(target)
-        self.assertEqual(n.pub_serial_cmd.publish.call_args.args[0].data, 'VISION_OBS 6 1 4 1 2 10 -20 0 5')
+        self.assertEqual(n.pub_serial_cmd.publish.call_args.args[0].data, 'VISION_OBS 3 1 4 1 2 10 -20 0 5')
         n.protocol.is_crane_done = True
         flow.step([])
         self.assertEqual((flow.target_ring, flow.color, flow.slot), (2, 4, 3))
@@ -353,7 +348,7 @@ class TaskManagerManualTest(unittest.TestCase):
         n._step_stage()
         self.assertEqual(n.pub_serial_cmd.publish.call_args.args[0].data, 'VISION_OBS 1 2 1 1 2 180 -30 0 1')
 
-    def test_placement_uses_mcu_state_and_finishes_without_camera_frames(self):
+    def test_placement_starts_on_task_ring_and_finishes_without_camera_frames(self):
         n = self.node
         for stage, station in [('process', 2), ('repository', 4)]:
             n._start_stage(stage)
@@ -367,21 +362,13 @@ class TaskManagerManualTest(unittest.TestCase):
                 n._frame_number += 1
                 n._step_stage()
             self.assertEqual(n.pub_serial_cmd.publish.call_args.args[0].data,
-                             f'VISION_OBS {n._frame_number} 1 2 1 2 0 0 0 {station}')
+                             f'VISION_OBS {n._frame_number} 1 2 1 3 56 78 0 {station}')
             self.mcu_state(station, 2, error=1)
             self.mcu_state(station, 2, rx_time_ns=1)
             self.mcu_state(5, 2)
             self.mcu_state(station, 2)
-            self.assertTrue(flow.centering.active)
-            with patch('agv_vision.tasks.ring_centering.time.monotonic', return_value=10.) as clock:
-                n.crane_done_callback(SimpleNamespace(data=True))
-                self.assertEqual(flow.place_count, 0)
-                self.assertFalse(flow.centering.active)
-                for _ in range(2):
-                    n._frame_number += 1
-                    n._step_stage()
-                self.assertEqual(n.pub_serial_cmd.publish.call_args.args[0].data,
-                                 f'VISION_OBS {n._frame_number} 1 2 1 3 56 78 0 {station}')
+            self.assertEqual(flow.place_count, 0)
+            with patch('agv_vision.tasks.ring_feedback.time.monotonic', return_value=10.) as clock:
                 for count in range(1, 4):
                     clock.return_value += 0.2
                     self.mcu_state(station, 4, count, count)
@@ -390,7 +377,18 @@ class TaskManagerManualTest(unittest.TestCase):
                     self.assertEqual(flow.place_count, count)
             self.assertFalse(n.protocol.is_crane_done)
             if stage == 'process':
-                self.assertEqual(flow.phase, 'grab')
+                self.assertEqual((flow.phase, flow._grab_centering, flow.target_ring), ('grab', True, 2))
+                flow.material_detector.detect_all = Mock(return_value=[
+                    dict(color_id=5, conf=.95, box=(20, 30, 40, 60))])
+                flow.material_detector.box_width_to_mm = Mock(return_value=(12., -8., 200.))
+                for _ in range(2):
+                    n._frame_number += 1
+                    n._step_stage()
+                self.assertEqual(n.pub_serial_cmd.publish.call_args.args[0].data,
+                                 f'VISION_OBS {n._frame_number} 0 3 1 2 12 -8 0 3')
+                n.crane_done_callback(SimpleNamespace(data=True))
+                self.assertEqual((flow._grab_centering, flow.grab_count, flow.target_ring), (False, 0, 3))
+
                 flow.material_detector.detect_all = Mock(return_value=[
                     dict(color_id=4, conf=.95, box=(20, 30, 40, 60))])
                 flow.material_detector.box_width_to_mm = Mock(return_value=(20., -18., 200.))
@@ -420,9 +418,9 @@ class TaskManagerManualTest(unittest.TestCase):
         n = self.node
         for stage, keys, expected in (
                 ('turntable', 'c C', manager.STATE_GOTO_PROC1),
-                ('process', 'cccc ccc', manager.STATE_GOTO_REPO1),
-                ('repository', 'cccc', manager.STATE_GOTO_MATERIAL),
-                ('stack', 'cccc', manager.STATE_GOTO_START)):
+                ('process', 'ccc ccc', manager.STATE_GOTO_REPO1),
+                ('repository', 'ccc', manager.STATE_GOTO_MATERIAL),
+                ('stack', 'ccc', manager.STATE_GOTO_START)):
             with self.subTest(stage=stage):
                 n._start_stage(stage)
                 flow = n.flow
@@ -438,10 +436,10 @@ class TaskManagerManualTest(unittest.TestCase):
                     n._step_stage()
                     if i < len(keys) - 1:
                         self.assertIs(n.flow, flow)
-                    if stage == 'process' and i == 3:
+                    if stage == 'process' and i == 2:
                         self.assertEqual((flow.phase, flow.grab_count), ('grab', 0))
                     if stage == 'stack' and i == 0:
-                        self.assertEqual((flow.phase, flow.place_count), ('SEND', 0))
+                        self.assertEqual((flow.phase, flow.place_count), ('SEND', 1))
                 self.assertIsNone(n.flow)
                 self.assertEqual(n.state, expected)
                 self.assertFalse(n._manual_arrive_requested)
@@ -453,8 +451,8 @@ class TaskManagerManualTest(unittest.TestCase):
         for stage, steps, phase, counters in (
                 ('process', 2, 'place', (0, 0)),
                 ('process', 5, 'grab', (3, 0)),
-                ('repository', 2, 'align', (0, None)),
-                ('stack', 2, 'ALIGN', (0, None))):
+                ('repository', 2, 'place', (0, None)),
+                ('stack', 2, 'SEND', (0, None))):
             with self.subTest(stage=stage, phase=phase):
                 n._start_stage(stage)
                 flow = n.flow
@@ -472,6 +470,9 @@ class TaskManagerManualTest(unittest.TestCase):
                 n._step_stage()
                 self.assertIs(n.flow, flow)
                 self.assertEqual(flow.phase, phase)
+                if stage == 'process' and phase == 'grab':
+                    self.assertTrue(flow._grab_centering)
+                    self.assertEqual(flow.target_ring, 2)
                 self.assertEqual((flow.place_count, getattr(flow, 'grab_count', None)), counters)
                 self.assertEqual(n._consumed_frame, n._frame_number)
                 self.assertFalse(n.protocol.is_crane_done)
@@ -487,17 +488,11 @@ class TaskManagerManualTest(unittest.TestCase):
         with patch('agv_vision.tasks.manual_step.time.monotonic_ns', return_value=10**9) as clock:
             n._on_key_pressed('c')
             n._step_stage()
-            self.assertFalse(n.flow.centering.active)
-            self.assertEqual(n.flow.place_count, 0)
-            n.crane_done_callback(SimpleNamespace(data=True))
-            self.assertEqual(n.flow.place_count, 0)
-            clock.return_value += 500_000_000
-            n._on_key_pressed('c')
-            n._step_stage()
+            self.assertEqual(n.flow.place_count, 1)
             n.crane_done_callback(SimpleNamespace(data=True))
             self.assertEqual(n.flow.place_count, 1)
             clock.return_value += 500_000_000
-            with patch('agv_vision.tasks.ring_centering.time.monotonic', return_value=1e10):
+            with patch('agv_vision.tasks.ring_feedback.time.monotonic', return_value=1e10):
                 n.crane_done_callback(SimpleNamespace(data=True))
             self.assertEqual(n.flow.place_count, 2)
             n._on_key_pressed('c')

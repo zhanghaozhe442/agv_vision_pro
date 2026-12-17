@@ -119,6 +119,50 @@ class TurntableFeedbackTests(unittest.TestCase):
             self.receive(2)
             self.assertEqual(self.flow.done_count, 0)
 
+    def test_verify_miss_resumes_second_yellow_until_fresh_success(self):
+        self.prepare_verify()
+        self.verify_request()
+        self.flow.detector.detect_all.return_value = [dict(color_id=4, box=(8, 8, 12, 12))]
+        self.flow.step_frame(self.frame)
+        self.protocol._parse_rx_buffer(bytearray(self.protocol.RESP_CRANE_DONE))
+        self.flow.detector.detect_all.return_value = self.triplet
+        self.arm_current_target()
+
+        def request_yellow(seq):
+            payload = bytes([0x2C, seq, 1, 2, 2, 2, 0])
+            self.protocol._parse_rx_buffer(bytearray(
+                [0x39, *payload, self.protocol._calc_xor(payload), 255]))
+
+        request_yellow(5)
+        self.flow.detector.detect_all.return_value = [dict(color_id=1, box=(28, 28, 32, 32))]
+        self.flow.step_frame(self.frame)
+        self.assertEqual(self.flow._verify_reply, (0, 1))
+        self.assertIsNone(self.flow.last_mm)
+        self.protocol._parse_rx_buffer(bytearray(self.protocol.RESP_CRANE_DONE))
+        self.assertEqual((self.flow.done_count, self.flow._cur_target_color), (1, 2))
+        self.flow.detector.detect_all.return_value = self.materials_around(150, 120)
+        self.flow.step_frame(self.frame)
+        self.assertEqual(self.flow._materials[1]['color_id'], 2)
+        request_yellow(5)
+        self.assertEqual(self.flow._verify_reply, (0, 1))
+        self.protocol._serial.write.reset_mock()
+        self.flow.step_frame(self.frame)
+        self.flow.step_frame(self.frame)
+        sent = self.observations()
+        self.assertEqual(len(sent), 2)
+        for _, job, flags, slot, x, y, *_ in sent:
+            self.assertEqual((job, slot, flags & 1, x, y), (2, 2, 1, 150, 130))
+        request_yellow(6)
+        self.flow.detector.detect_all.return_value = [dict(color_id=2, box=(18, 18, 22, 22))]
+        self.flow.step_frame(self.frame)
+        self.assertEqual(self.flow._verify_reply, (2, 0))
+        self.protocol._serial.write.reset_mock()
+        self.flow.step_frame(self.frame)
+        self.protocol._serial.write.assert_not_called()
+        self.assertEqual(self.flow.done_count, 1)
+        self.protocol._parse_rx_buffer(bytearray(self.protocol.RESP_CRANE_DONE))
+        self.assertEqual(self.flow.done_count, 2)
+
     def test_verify_prints_all_points_and_result(self):
         self.prepare_verify()
         self.flow.detector.detect_all.return_value = [

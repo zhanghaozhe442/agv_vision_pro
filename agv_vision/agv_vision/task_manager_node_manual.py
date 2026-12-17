@@ -246,7 +246,7 @@ class StagePreview:
             self.flow.draw_verify_points(display)
         if not observations:
             status = '0x35  WAITING FOR TARGET OBSERVATION'
-            if getattr(self.flow, '_verify_request', None) is not None:
+            if getattr(self.flow, 'verify_blocks_tracking', False):
                 status = f'0x37  VERIFY {self.flow._verify_reply or "checking"}'
             self._draw_text(display, status, 24,
                             scale, (0, 220, 255))
