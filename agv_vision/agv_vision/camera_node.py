@@ -9,6 +9,7 @@ USB摄像头节点 - 发布图像到ROS话题
 
 import rclpy
 from rclpy.node import Node
+from rclpy.qos import QoSProfile, ReliabilityPolicy, DurabilityPolicy
 from sensor_msgs.msg import Image
 from std_msgs.msg import Bool
 import cv2
@@ -63,8 +64,13 @@ class CameraNode(Node):
         self._last_main_reconnect = self._last_qr_reconnect = float('-inf')
 
         # 发布者与订阅者
-        self.pub_main = self.create_publisher(Image, '/camera/image_raw', 10)
-        self.pub_qr = self.create_publisher(Image, '/camera/qr_image_raw', 10)
+        image_qos = QoSProfile(
+            depth=1,
+            reliability=ReliabilityPolicy.BEST_EFFORT,
+            durability=DurabilityPolicy.VOLATILE,
+        )
+        self.pub_main = self.create_publisher(Image, '/camera/image_raw', image_qos)
+        self.pub_qr = self.create_publisher(Image, '/camera/qr_image_raw', image_qos)
         self.pub_status = self.create_publisher(Bool, '/camera/status', 10)
         self.sub_qr_trigger = self.create_subscription(
             Bool, '/qr_scan/trigger', self._qr_trigger_callback, 10
@@ -78,15 +84,19 @@ class CameraNode(Node):
         self.cap_qr = None
         self._main_frames = 0
 
-        # 定时器
-        period = 1.0 / self.fps
-        self.timer = self.create_timer(period, self.timer_callback)
-
-        # 线程锁
+        # 线程锁与独立采集线程（避免定时器量化与扫码阻塞主相机出帧）
         self.lock = threading.Lock()
+        self._qr_lock = threading.Lock()
+        self._stop_event = threading.Event()
+        self._qr_thread = None
 
         # 初始化摄像头
         self._init_cameras()
+        self._main_thread = threading.Thread(target=self._main_loop, name='main_camera_loop', daemon=True)
+        self._main_thread.start()
+        if self.use_qr_cam or self.keep_qr_camera_open:
+            self._qr_thread = threading.Thread(target=self._qr_loop, name='qr_camera_loop', daemon=True)
+            self._qr_thread.start()
 
         self.get_logger().info(
             f'摄像头节点启动: 自动检索={self.auto_camera_select}, '
@@ -134,7 +144,7 @@ class CameraNode(Node):
         """扫码完成后释放扫码摄像头，避免继续占用 USB 带宽与采集定时器。"""
         if msg.data or self.keep_qr_camera_open:
             return
-        with self.lock:
+        with self._qr_lock:
             self.use_qr_cam = False
             if self.cap_qr is not None:
                 try:
@@ -144,8 +154,40 @@ class CameraNode(Node):
                 self.cap_qr = None
                 self.get_logger().info('扫码已完成，已释放扫码摄像头')
 
+    def _qr_loop(self):
+        """独立线程采集扫码摄像头，不阻塞主相机定时器。"""
+        period = 1.0 / max(float(self.fps), 1.0)
+        while not self._stop_event.is_set():
+            started = time.monotonic()
+            with self._qr_lock:
+                if not self.use_qr_cam and not self.keep_qr_camera_open:
+                    break
+                if not self.cap_qr or not self.cap_qr.isOpened():
+                    self._reconnect_qr()
+                if self.cap_qr and self.cap_qr.isOpened():
+                    ret_qr, frame_qr = self.cap_qr.read()
+                    if ret_qr and frame_qr is not None and frame_qr.size > 0:
+                        msg_qr = self.bridge.cv2_to_imgmsg(frame_qr, encoding='bgr8')
+                        msg_qr.header.stamp = self.get_clock().now().to_msg()
+                        msg_qr.header.frame_id = 'camera_qr'
+                        self.pub_qr.publish(msg_qr)
+                    else:
+                        self.get_logger().warn('扫码摄像头读取失败')
+                        self.cap_qr.release()
+                        self.cap_qr = None
+            elapsed = time.monotonic() - started
+            if elapsed < period:
+                self._stop_event.wait(period - elapsed)
+
+    def _main_loop(self):
+        """独立线程持续采集并发布主摄像头图像，消除定时器量化空等。"""
+        while not self._stop_event.is_set():
+            self.timer_callback()
+            if not (self.cap_main and self.cap_main.isOpened()):
+                self._stop_event.wait(0.05)
+
     def timer_callback(self):
-        """定时读取并发布图像"""
+        """定时读取并发布主摄像头图像"""
         status_msg = Bool()
         status_msg.data = False
 
@@ -177,21 +219,6 @@ class CameraNode(Node):
                     self.cap_main = None
                     self._reconnect_main()
 
-            # 扫码摄像头
-            if self.use_qr_cam and (not self.cap_qr or not self.cap_qr.isOpened()):
-                self._reconnect_qr()
-            if self.cap_qr and self.cap_qr.isOpened():
-                ret_qr, frame_qr = self.cap_qr.read()
-                if ret_qr and frame_qr is not None and frame_qr.size > 0:
-                    msg_qr = self.bridge.cv2_to_imgmsg(frame_qr, encoding='bgr8')
-                    msg_qr.header.stamp = self.get_clock().now().to_msg()
-                    msg_qr.header.frame_id = 'camera_qr'
-                    self.pub_qr.publish(msg_qr)
-                else:
-                    self.get_logger().warn('扫码摄像头读取失败')
-                    self.cap_qr.release()
-                    self.cap_qr = None
-
         self.pub_status.publish(status_msg)
 
     def _reconnect_main(self):
@@ -203,7 +230,7 @@ class CameraNode(Node):
         if self.cap_main:
             self.cap_main.release()
         source = self._camera_source('main')
-        self.cap_main = self._open_camera(source, self.main_frame_size, buffer_count=4)
+        self.cap_main = self._open_camera(source, self.main_frame_size, buffer_count=1)
         self._main_frames = 0
         if self.cap_main and self.cap_main.isOpened():
             self.get_logger().info(f'主摄像头已打开: {source}，等待实际图像帧')
@@ -226,9 +253,15 @@ class CameraNode(Node):
 
     def destroy_node(self):
         """释放资源"""
+        self._stop_event.set()
+        if getattr(self, '_main_thread', None) is not None:
+            self._main_thread.join(timeout=1.0)
+        if getattr(self, '_qr_thread', None) is not None:
+            self._qr_thread.join(timeout=1.0)
         with self.lock:
             if self.cap_main:
                 self.cap_main.release()
+        with self._qr_lock:
             if self.cap_qr:
                 self.cap_qr.release()
         self.get_logger().info('摄像头已释放')

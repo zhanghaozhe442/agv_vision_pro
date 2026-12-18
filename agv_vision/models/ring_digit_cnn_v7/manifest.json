@@ -1,0 +1,27 @@
+{
+  "backend": "tiny_digit_ensemble",
+  "classes": [
+    0,
+    1,
+    2,
+    3
+  ],
+  "input_channels": 2,
+  "input_size": 64,
+  "preprocessing": "ring_context_and_all_ink_v2",
+  "threshold": 0.92,
+  "thresholds": {
+    "1": 0.92,
+    "2": 0.991,
+    "3": 0.977
+  },
+  "margin": 0.35,
+  "models": [
+    {
+      "file": "digit_83.onnx",
+      "sha256": "2d2b4267663129c44e59130eed61f37dfaa05d18226f94284c59482be8c97d3f",
+      "size": 436047
+    }
+  ],
+  "training_data": "v6 ONNX warm start; 86 reviewed competition crops, group-held-out calibration/test, historical motion replay; selected epoch 13/24, temperature 0.8"
+}

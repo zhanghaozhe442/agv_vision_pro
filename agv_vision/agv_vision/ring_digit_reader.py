@@ -8,7 +8,7 @@ from agv_vision.light_ring_digit_reader import LightRingDigitReader
 def default_model_dir():
     """Return the shipped digit CNN model directory."""
     from agv_vision.paths import package_share
-    return package_share() / 'models' / 'ring_digit_cnn_v6'
+    return package_share() / 'models' / 'ring_digit_cnn_v7'
 
 
 class RingDigitReader:

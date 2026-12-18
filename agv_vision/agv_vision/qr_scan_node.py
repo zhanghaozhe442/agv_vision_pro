@@ -16,6 +16,7 @@ if __package__ in (None, ''):
 
 import rclpy
 from rclpy.node import Node
+from rclpy.qos import QoSProfile, ReliabilityPolicy, DurabilityPolicy
 from sensor_msgs.msg import Image
 from std_msgs.msg import Bool, String
 import cv2
@@ -50,8 +51,13 @@ class QRScanNode(Node):
         self.bridge = ImageBridge()
 
         # 订阅
+        image_qos = QoSProfile(
+            depth=1,
+            reliability=ReliabilityPolicy.BEST_EFFORT,
+            durability=DurabilityPolicy.VOLATILE,
+        )
         self.sub_image = self.create_subscription(
-            Image, '/camera/qr_image_raw', self.image_callback, 10
+            Image, '/camera/qr_image_raw', self.image_callback, image_qos
         )
         self.sub_trigger = self.create_subscription(
             Bool, '/qr_scan/trigger', self.trigger_callback, 10
@@ -61,7 +67,7 @@ class QRScanNode(Node):
         self.pub_result = self.create_publisher(QRResult, '/qr_scan/result', 10)
         self.pub_status = self.create_publisher(String, '/qr_scan/status', 10)
         self.pub_processed_image = self.create_publisher(
-            Image, '/qr_scan/processed_image', 10
+            Image, '/qr_scan/processed_image', image_qos
         )
 
         # 如果自动扫码模式，立即开始

@@ -96,7 +96,7 @@ def parse_args(argv):
     p.add_argument('--hough-scale', type=float, default=0.5,
                    help='Hough 圆检测降采样比例 (0.25~1.0, 默认 0.5 提速)')
     p.add_argument('--ring-digit-backend', choices=('cnn',), default='cnn',
-                   help='环号识别后端: cnn=轻量模型(默认v6)')
+                   help='环号识别后端: cnn=轻量模型(默认v7)')
     p.add_argument('--ring-digit-model-dir', default='',
                    help='环号模型目录；空为所选后端默认模型')
     p.add_argument('--ring-confirm-readings', type=int, default=3,

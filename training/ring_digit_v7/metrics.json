@@ -1,0 +1,1588 @@
+{
+  "base_sha256": "568985b7291446f103dc7029a1afbd0471c1ae1ae132fa8e3a854d5137933bbe",
+  "archive_sha256": "58fcf332fcdbfdee600aa0d0043b50828c1dd85c56ecb2274479cd13897226ef",
+  "selected_epoch": 13,
+  "temperature": 0.8,
+  "baseline": {
+    "field_calibration": {
+      "positive": 14,
+      "correct": 3,
+      "wrong": 1,
+      "rejected": 10,
+      "negative": 5,
+      "false_accept": 0,
+      "raw_accuracy": 0.7368421052631579,
+      "by_digit": {
+        "1": {
+          "total": 2,
+          "correct": 2
+        },
+        "2": {
+          "total": 6,
+          "correct": 1
+        },
+        "3": {
+          "total": 6,
+          "correct": 0
+        }
+      }
+    },
+    "field_test": {
+      "positive": 21,
+      "correct": 5,
+      "wrong": 2,
+      "rejected": 14,
+      "negative": 18,
+      "false_accept": 0,
+      "raw_accuracy": 0.8717948717948718,
+      "by_digit": {
+        "1": {
+          "total": 4,
+          "correct": 4
+        },
+        "2": {
+          "total": 9,
+          "correct": 0
+        },
+        "3": {
+          "total": 8,
+          "correct": 1
+        }
+      }
+    },
+    "historical_calibration": {
+      "positive": 65,
+      "correct": 64,
+      "wrong": 0,
+      "rejected": 1,
+      "negative": 23,
+      "false_accept": 0,
+      "raw_accuracy": 1.0,
+      "by_digit": {
+        "1": {
+          "total": 22,
+          "correct": 22
+        },
+        "2": {
+          "total": 23,
+          "correct": 22
+        },
+        "3": {
+          "total": 20,
+          "correct": 20
+        }
+      }
+    },
+    "historical_test": {
+      "positive": 63,
+      "correct": 60,
+      "wrong": 0,
+      "rejected": 3,
+      "negative": 23,
+      "false_accept": 0,
+      "raw_accuracy": 1.0,
+      "by_digit": {
+        "1": {
+          "total": 21,
+          "correct": 21
+        },
+        "2": {
+          "total": 23,
+          "correct": 22
+        },
+        "3": {
+          "total": 19,
+          "correct": 17
+        }
+      }
+    },
+    "historical_motion_test": {
+      "positive": 189,
+      "correct": 156,
+      "wrong": 0,
+      "rejected": 33,
+      "negative": 69,
+      "false_accept": 0,
+      "raw_accuracy": 0.9651162790697675,
+      "by_digit": {
+        "1": {
+          "total": 63,
+          "correct": 56
+        },
+        "2": {
+          "total": 69,
+          "correct": 52
+        },
+        "3": {
+          "total": 57,
+          "correct": 48
+        }
+      }
+    }
+  },
+  "v7": {
+    "field_calibration": {
+      "positive": 14,
+      "correct": 8,
+      "wrong": 0,
+      "rejected": 6,
+      "negative": 5,
+      "false_accept": 0,
+      "raw_accuracy": 0.9473684210526315,
+      "by_digit": {
+        "1": {
+          "total": 2,
+          "correct": 2
+        },
+        "2": {
+          "total": 6,
+          "correct": 4
+        },
+        "3": {
+          "total": 6,
+          "correct": 2
+        }
+      }
+    },
+    "field_test": {
+      "positive": 21,
+      "correct": 14,
+      "wrong": 0,
+      "rejected": 7,
+      "negative": 18,
+      "false_accept": 0,
+      "raw_accuracy": 0.9487179487179487,
+      "by_digit": {
+        "1": {
+          "total": 4,
+          "correct": 4
+        },
+        "2": {
+          "total": 9,
+          "correct": 6
+        },
+        "3": {
+          "total": 8,
+          "correct": 4
+        }
+      }
+    },
+    "historical_calibration": {
+      "positive": 65,
+      "correct": 62,
+      "wrong": 0,
+      "rejected": 3,
+      "negative": 23,
+      "false_accept": 0,
+      "raw_accuracy": 0.9886363636363636,
+      "by_digit": {
+        "1": {
+          "total": 22,
+          "correct": 22
+        },
+        "2": {
+          "total": 23,
+          "correct": 22
+        },
+        "3": {
+          "total": 20,
+          "correct": 18
+        }
+      }
+    },
+    "historical_test": {
+      "positive": 63,
+      "correct": 59,
+      "wrong": 0,
+      "rejected": 4,
+      "negative": 23,
+      "false_accept": 0,
+      "raw_accuracy": 1.0,
+      "by_digit": {
+        "1": {
+          "total": 21,
+          "correct": 20
+        },
+        "2": {
+          "total": 23,
+          "correct": 22
+        },
+        "3": {
+          "total": 19,
+          "correct": 17
+        }
+      }
+    },
+    "historical_motion_test": {
+      "positive": 189,
+      "correct": 138,
+      "wrong": 0,
+      "rejected": 51,
+      "negative": 69,
+      "false_accept": 0,
+      "raw_accuracy": 0.9728682170542635,
+      "by_digit": {
+        "1": {
+          "total": 63,
+          "correct": 52
+        },
+        "2": {
+          "total": 69,
+          "correct": 44
+        },
+        "3": {
+          "total": 57,
+          "correct": 42
+        }
+      }
+    }
+  },
+  "curve": [
+    {
+      "epoch": 1,
+      "loss": 0.34495206125851335,
+      "temperature": 0.6,
+      "field_calibration": {
+        "positive": 14,
+        "correct": 8,
+        "wrong": 0,
+        "rejected": 6,
+        "negative": 5,
+        "false_accept": 0,
+        "raw_accuracy": 0.8947368421052632,
+        "by_digit": {
+          "1": {
+            "total": 2,
+            "correct": 2
+          },
+          "2": {
+            "total": 6,
+            "correct": 4
+          },
+          "3": {
+            "total": 6,
+            "correct": 2
+          }
+        }
+      },
+      "historical_calibration": {
+        "positive": 65,
+        "correct": 61,
+        "wrong": 0,
+        "rejected": 4,
+        "negative": 23,
+        "false_accept": 0,
+        "raw_accuracy": 1.0,
+        "by_digit": {
+          "1": {
+            "total": 22,
+            "correct": 20
+          },
+          "2": {
+            "total": 23,
+            "correct": 22
+          },
+          "3": {
+            "total": 20,
+            "correct": 19
+          }
+        }
+      }
+    },
+    {
+      "epoch": 2,
+      "loss": 0.24069502178964944,
+      "temperature": 0.6,
+      "field_calibration": {
+        "positive": 14,
+        "correct": 9,
+        "wrong": 0,
+        "rejected": 5,
+        "negative": 5,
+        "false_accept": 0,
+        "raw_accuracy": 0.9473684210526315,
+        "by_digit": {
+          "1": {
+            "total": 2,
+            "correct": 2
+          },
+          "2": {
+            "total": 6,
+            "correct": 3
+          },
+          "3": {
+            "total": 6,
+            "correct": 4
+          }
+        }
+      },
+      "historical_calibration": {
+        "positive": 65,
+        "correct": 61,
+        "wrong": 0,
+        "rejected": 4,
+        "negative": 23,
+        "false_accept": 0,
+        "raw_accuracy": 0.9772727272727273,
+        "by_digit": {
+          "1": {
+            "total": 22,
+            "correct": 19
+          },
+          "2": {
+            "total": 23,
+            "correct": 22
+          },
+          "3": {
+            "total": 20,
+            "correct": 20
+          }
+        }
+      }
+    },
+    {
+      "epoch": 3,
+      "loss": 0.2192124554823185,
+      "temperature": 0.7,
+      "field_calibration": {
+        "positive": 14,
+        "correct": 8,
+        "wrong": 0,
+        "rejected": 6,
+        "negative": 5,
+        "false_accept": 0,
+        "raw_accuracy": 0.9473684210526315,
+        "by_digit": {
+          "1": {
+            "total": 2,
+            "correct": 1
+          },
+          "2": {
+            "total": 6,
+            "correct": 5
+          },
+          "3": {
+            "total": 6,
+            "correct": 2
+          }
+        }
+      },
+      "historical_calibration": {
+        "positive": 65,
+        "correct": 59,
+        "wrong": 0,
+        "rejected": 6,
+        "negative": 23,
+        "false_accept": 0,
+        "raw_accuracy": 0.9772727272727273,
+        "by_digit": {
+          "1": {
+            "total": 22,
+            "correct": 19
+          },
+          "2": {
+            "total": 23,
+            "correct": 22
+          },
+          "3": {
+            "total": 20,
+            "correct": 18
+          }
+        }
+      }
+    },
+    {
+      "epoch": 4,
+      "loss": 0.19168308891099076,
+      "temperature": 0.7,
+      "field_calibration": {
+        "positive": 14,
+        "correct": 7,
+        "wrong": 0,
+        "rejected": 7,
+        "negative": 5,
+        "false_accept": 0,
+        "raw_accuracy": 0.9473684210526315,
+        "by_digit": {
+          "1": {
+            "total": 2,
+            "correct": 2
+          },
+          "2": {
+            "total": 6,
+            "correct": 2
+          },
+          "3": {
+            "total": 6,
+            "correct": 3
+          }
+        }
+      },
+      "historical_calibration": {
+        "positive": 65,
+        "correct": 63,
+        "wrong": 0,
+        "rejected": 2,
+        "negative": 23,
+        "false_accept": 0,
+        "raw_accuracy": 0.9886363636363636,
+        "by_digit": {
+          "1": {
+            "total": 22,
+            "correct": 21
+          },
+          "2": {
+            "total": 23,
+            "correct": 22
+          },
+          "3": {
+            "total": 20,
+            "correct": 20
+          }
+        }
+      }
+    },
+    {
+      "epoch": 5,
+      "loss": 0.17869097713766427,
+      "temperature": 0.6,
+      "field_calibration": {
+        "positive": 14,
+        "correct": 11,
+        "wrong": 0,
+        "rejected": 3,
+        "negative": 5,
+        "false_accept": 0,
+        "raw_accuracy": 0.9473684210526315,
+        "by_digit": {
+          "1": {
+            "total": 2,
+            "correct": 2
+          },
+          "2": {
+            "total": 6,
+            "correct": 6
+          },
+          "3": {
+            "total": 6,
+            "correct": 3
+          }
+        }
+      },
+      "historical_calibration": {
+        "positive": 65,
+        "correct": 63,
+        "wrong": 0,
+        "rejected": 2,
+        "negative": 23,
+        "false_accept": 0,
+        "raw_accuracy": 0.9886363636363636,
+        "by_digit": {
+          "1": {
+            "total": 22,
+            "correct": 21
+          },
+          "2": {
+            "total": 23,
+            "correct": 22
+          },
+          "3": {
+            "total": 20,
+            "correct": 20
+          }
+        }
+      }
+    },
+    {
+      "epoch": 6,
+      "loss": 0.1642596760186656,
+      "temperature": 0.6,
+      "field_calibration": {
+        "positive": 14,
+        "correct": 10,
+        "wrong": 0,
+        "rejected": 4,
+        "negative": 5,
+        "false_accept": 0,
+        "raw_accuracy": 0.9473684210526315,
+        "by_digit": {
+          "1": {
+            "total": 2,
+            "correct": 2
+          },
+          "2": {
+            "total": 6,
+            "correct": 4
+          },
+          "3": {
+            "total": 6,
+            "correct": 4
+          }
+        }
+      },
+      "historical_calibration": {
+        "positive": 65,
+        "correct": 64,
+        "wrong": 0,
+        "rejected": 1,
+        "negative": 23,
+        "false_accept": 0,
+        "raw_accuracy": 0.9886363636363636,
+        "by_digit": {
+          "1": {
+            "total": 22,
+            "correct": 22
+          },
+          "2": {
+            "total": 23,
+            "correct": 22
+          },
+          "3": {
+            "total": 20,
+            "correct": 20
+          }
+        }
+      }
+    },
+    {
+      "epoch": 7,
+      "loss": 0.16203291739883094,
+      "temperature": 0.6,
+      "field_calibration": {
+        "positive": 14,
+        "correct": 10,
+        "wrong": 0,
+        "rejected": 4,
+        "negative": 5,
+        "false_accept": 0,
+        "raw_accuracy": 0.9473684210526315,
+        "by_digit": {
+          "1": {
+            "total": 2,
+            "correct": 2
+          },
+          "2": {
+            "total": 6,
+            "correct": 4
+          },
+          "3": {
+            "total": 6,
+            "correct": 4
+          }
+        }
+      },
+      "historical_calibration": {
+        "positive": 65,
+        "correct": 63,
+        "wrong": 0,
+        "rejected": 2,
+        "negative": 23,
+        "false_accept": 0,
+        "raw_accuracy": 1.0,
+        "by_digit": {
+          "1": {
+            "total": 22,
+            "correct": 21
+          },
+          "2": {
+            "total": 23,
+            "correct": 22
+          },
+          "3": {
+            "total": 20,
+            "correct": 20
+          }
+        }
+      }
+    },
+    {
+      "epoch": 8,
+      "loss": 0.14661750274485555,
+      "temperature": 0.6,
+      "field_calibration": {
+        "positive": 14,
+        "correct": 12,
+        "wrong": 0,
+        "rejected": 2,
+        "negative": 5,
+        "false_accept": 0,
+        "raw_accuracy": 0.9473684210526315,
+        "by_digit": {
+          "1": {
+            "total": 2,
+            "correct": 2
+          },
+          "2": {
+            "total": 6,
+            "correct": 5
+          },
+          "3": {
+            "total": 6,
+            "correct": 5
+          }
+        }
+      },
+      "historical_calibration": {
+        "positive": 65,
+        "correct": 63,
+        "wrong": 0,
+        "rejected": 2,
+        "negative": 23,
+        "false_accept": 0,
+        "raw_accuracy": 0.9886363636363636,
+        "by_digit": {
+          "1": {
+            "total": 22,
+            "correct": 21
+          },
+          "2": {
+            "total": 23,
+            "correct": 22
+          },
+          "3": {
+            "total": 20,
+            "correct": 20
+          }
+        }
+      }
+    },
+    {
+      "epoch": 9,
+      "loss": 0.13117520665300303,
+      "temperature": 0.8,
+      "field_calibration": {
+        "positive": 14,
+        "correct": 11,
+        "wrong": 0,
+        "rejected": 3,
+        "negative": 5,
+        "false_accept": 0,
+        "raw_accuracy": 0.9473684210526315,
+        "by_digit": {
+          "1": {
+            "total": 2,
+            "correct": 2
+          },
+          "2": {
+            "total": 6,
+            "correct": 4
+          },
+          "3": {
+            "total": 6,
+            "correct": 5
+          }
+        }
+      },
+      "historical_calibration": {
+        "positive": 65,
+        "correct": 64,
+        "wrong": 0,
+        "rejected": 1,
+        "negative": 23,
+        "false_accept": 0,
+        "raw_accuracy": 0.9886363636363636,
+        "by_digit": {
+          "1": {
+            "total": 22,
+            "correct": 22
+          },
+          "2": {
+            "total": 23,
+            "correct": 22
+          },
+          "3": {
+            "total": 20,
+            "correct": 20
+          }
+        }
+      }
+    },
+    {
+      "epoch": 10,
+      "loss": 0.1521404100389316,
+      "temperature": 0.6,
+      "field_calibration": {
+        "positive": 14,
+        "correct": 11,
+        "wrong": 0,
+        "rejected": 3,
+        "negative": 5,
+        "false_accept": 0,
+        "raw_accuracy": 0.9473684210526315,
+        "by_digit": {
+          "1": {
+            "total": 2,
+            "correct": 2
+          },
+          "2": {
+            "total": 6,
+            "correct": 4
+          },
+          "3": {
+            "total": 6,
+            "correct": 5
+          }
+        }
+      },
+      "historical_calibration": {
+        "positive": 65,
+        "correct": 64,
+        "wrong": 0,
+        "rejected": 1,
+        "negative": 23,
+        "false_accept": 0,
+        "raw_accuracy": 0.9886363636363636,
+        "by_digit": {
+          "1": {
+            "total": 22,
+            "correct": 22
+          },
+          "2": {
+            "total": 23,
+            "correct": 22
+          },
+          "3": {
+            "total": 20,
+            "correct": 20
+          }
+        }
+      }
+    },
+    {
+      "epoch": 11,
+      "loss": 0.14231108514399365,
+      "temperature": 0.7,
+      "field_calibration": {
+        "positive": 14,
+        "correct": 10,
+        "wrong": 0,
+        "rejected": 4,
+        "negative": 5,
+        "false_accept": 0,
+        "raw_accuracy": 0.9473684210526315,
+        "by_digit": {
+          "1": {
+            "total": 2,
+            "correct": 2
+          },
+          "2": {
+            "total": 6,
+            "correct": 6
+          },
+          "3": {
+            "total": 6,
+            "correct": 2
+          }
+        }
+      },
+      "historical_calibration": {
+        "positive": 65,
+        "correct": 64,
+        "wrong": 0,
+        "rejected": 1,
+        "negative": 23,
+        "false_accept": 0,
+        "raw_accuracy": 1.0,
+        "by_digit": {
+          "1": {
+            "total": 22,
+            "correct": 22
+          },
+          "2": {
+            "total": 23,
+            "correct": 22
+          },
+          "3": {
+            "total": 20,
+            "correct": 20
+          }
+        }
+      }
+    },
+    {
+      "epoch": 12,
+      "loss": 0.14060575129656955,
+      "temperature": 1.0,
+      "field_calibration": {
+        "positive": 14,
+        "correct": 11,
+        "wrong": 0,
+        "rejected": 3,
+        "negative": 5,
+        "false_accept": 0,
+        "raw_accuracy": 0.8947368421052632,
+        "by_digit": {
+          "1": {
+            "total": 2,
+            "correct": 2
+          },
+          "2": {
+            "total": 6,
+            "correct": 4
+          },
+          "3": {
+            "total": 6,
+            "correct": 5
+          }
+        }
+      },
+      "historical_calibration": {
+        "positive": 65,
+        "correct": 64,
+        "wrong": 0,
+        "rejected": 1,
+        "negative": 23,
+        "false_accept": 0,
+        "raw_accuracy": 0.9886363636363636,
+        "by_digit": {
+          "1": {
+            "total": 22,
+            "correct": 22
+          },
+          "2": {
+            "total": 23,
+            "correct": 22
+          },
+          "3": {
+            "total": 20,
+            "correct": 20
+          }
+        }
+      }
+    },
+    {
+      "epoch": 13,
+      "loss": 0.13234635198424602,
+      "temperature": 0.8,
+      "field_calibration": {
+        "positive": 14,
+        "correct": 12,
+        "wrong": 0,
+        "rejected": 2,
+        "negative": 5,
+        "false_accept": 0,
+        "raw_accuracy": 0.9473684210526315,
+        "by_digit": {
+          "1": {
+            "total": 2,
+            "correct": 2
+          },
+          "2": {
+            "total": 6,
+            "correct": 5
+          },
+          "3": {
+            "total": 6,
+            "correct": 5
+          }
+        }
+      },
+      "historical_calibration": {
+        "positive": 65,
+        "correct": 64,
+        "wrong": 0,
+        "rejected": 1,
+        "negative": 23,
+        "false_accept": 0,
+        "raw_accuracy": 0.9886363636363636,
+        "by_digit": {
+          "1": {
+            "total": 22,
+            "correct": 22
+          },
+          "2": {
+            "total": 23,
+            "correct": 22
+          },
+          "3": {
+            "total": 20,
+            "correct": 20
+          }
+        }
+      }
+    },
+    {
+      "epoch": 14,
+      "loss": 0.1373790304722457,
+      "temperature": 0.7,
+      "field_calibration": {
+        "positive": 14,
+        "correct": 11,
+        "wrong": 0,
+        "rejected": 3,
+        "negative": 5,
+        "false_accept": 0,
+        "raw_accuracy": 0.9473684210526315,
+        "by_digit": {
+          "1": {
+            "total": 2,
+            "correct": 2
+          },
+          "2": {
+            "total": 6,
+            "correct": 4
+          },
+          "3": {
+            "total": 6,
+            "correct": 5
+          }
+        }
+      },
+      "historical_calibration": {
+        "positive": 65,
+        "correct": 64,
+        "wrong": 0,
+        "rejected": 1,
+        "negative": 23,
+        "false_accept": 0,
+        "raw_accuracy": 0.9886363636363636,
+        "by_digit": {
+          "1": {
+            "total": 22,
+            "correct": 22
+          },
+          "2": {
+            "total": 23,
+            "correct": 22
+          },
+          "3": {
+            "total": 20,
+            "correct": 20
+          }
+        }
+      }
+    },
+    {
+      "epoch": 15,
+      "loss": 0.11606037449733965,
+      "temperature": 0.8,
+      "field_calibration": {
+        "positive": 14,
+        "correct": 12,
+        "wrong": 0,
+        "rejected": 2,
+        "negative": 5,
+        "false_accept": 0,
+        "raw_accuracy": 0.9473684210526315,
+        "by_digit": {
+          "1": {
+            "total": 2,
+            "correct": 2
+          },
+          "2": {
+            "total": 6,
+            "correct": 5
+          },
+          "3": {
+            "total": 6,
+            "correct": 5
+          }
+        }
+      },
+      "historical_calibration": {
+        "positive": 65,
+        "correct": 63,
+        "wrong": 0,
+        "rejected": 2,
+        "negative": 23,
+        "false_accept": 0,
+        "raw_accuracy": 0.9886363636363636,
+        "by_digit": {
+          "1": {
+            "total": 22,
+            "correct": 21
+          },
+          "2": {
+            "total": 23,
+            "correct": 22
+          },
+          "3": {
+            "total": 20,
+            "correct": 20
+          }
+        }
+      }
+    },
+    {
+      "epoch": 16,
+      "loss": 0.1308680765073875,
+      "temperature": 0.7,
+      "field_calibration": {
+        "positive": 14,
+        "correct": 11,
+        "wrong": 0,
+        "rejected": 3,
+        "negative": 5,
+        "false_accept": 0,
+        "raw_accuracy": 0.9473684210526315,
+        "by_digit": {
+          "1": {
+            "total": 2,
+            "correct": 2
+          },
+          "2": {
+            "total": 6,
+            "correct": 4
+          },
+          "3": {
+            "total": 6,
+            "correct": 5
+          }
+        }
+      },
+      "historical_calibration": {
+        "positive": 65,
+        "correct": 64,
+        "wrong": 0,
+        "rejected": 1,
+        "negative": 23,
+        "false_accept": 0,
+        "raw_accuracy": 0.9886363636363636,
+        "by_digit": {
+          "1": {
+            "total": 22,
+            "correct": 22
+          },
+          "2": {
+            "total": 23,
+            "correct": 22
+          },
+          "3": {
+            "total": 20,
+            "correct": 20
+          }
+        }
+      }
+    },
+    {
+      "epoch": 17,
+      "loss": 0.13331464678049088,
+      "temperature": 0.6,
+      "field_calibration": {
+        "positive": 14,
+        "correct": 12,
+        "wrong": 0,
+        "rejected": 2,
+        "negative": 5,
+        "false_accept": 0,
+        "raw_accuracy": 0.9473684210526315,
+        "by_digit": {
+          "1": {
+            "total": 2,
+            "correct": 2
+          },
+          "2": {
+            "total": 6,
+            "correct": 6
+          },
+          "3": {
+            "total": 6,
+            "correct": 4
+          }
+        }
+      },
+      "historical_calibration": {
+        "positive": 65,
+        "correct": 64,
+        "wrong": 0,
+        "rejected": 1,
+        "negative": 23,
+        "false_accept": 0,
+        "raw_accuracy": 0.9886363636363636,
+        "by_digit": {
+          "1": {
+            "total": 22,
+            "correct": 22
+          },
+          "2": {
+            "total": 23,
+            "correct": 22
+          },
+          "3": {
+            "total": 20,
+            "correct": 20
+          }
+        }
+      }
+    },
+    {
+      "epoch": 18,
+      "loss": 0.11501822209563749,
+      "temperature": 1.0,
+      "field_calibration": {
+        "positive": 14,
+        "correct": 11,
+        "wrong": 0,
+        "rejected": 3,
+        "negative": 5,
+        "false_accept": 0,
+        "raw_accuracy": 0.9473684210526315,
+        "by_digit": {
+          "1": {
+            "total": 2,
+            "correct": 2
+          },
+          "2": {
+            "total": 6,
+            "correct": 5
+          },
+          "3": {
+            "total": 6,
+            "correct": 4
+          }
+        }
+      },
+      "historical_calibration": {
+        "positive": 65,
+        "correct": 64,
+        "wrong": 0,
+        "rejected": 1,
+        "negative": 23,
+        "false_accept": 0,
+        "raw_accuracy": 0.9886363636363636,
+        "by_digit": {
+          "1": {
+            "total": 22,
+            "correct": 22
+          },
+          "2": {
+            "total": 23,
+            "correct": 22
+          },
+          "3": {
+            "total": 20,
+            "correct": 20
+          }
+        }
+      }
+    },
+    {
+      "epoch": 19,
+      "loss": 0.11734039362134605,
+      "temperature": 0.7,
+      "field_calibration": {
+        "positive": 14,
+        "correct": 12,
+        "wrong": 0,
+        "rejected": 2,
+        "negative": 5,
+        "false_accept": 0,
+        "raw_accuracy": 0.9473684210526315,
+        "by_digit": {
+          "1": {
+            "total": 2,
+            "correct": 2
+          },
+          "2": {
+            "total": 6,
+            "correct": 6
+          },
+          "3": {
+            "total": 6,
+            "correct": 4
+          }
+        }
+      },
+      "historical_calibration": {
+        "positive": 65,
+        "correct": 64,
+        "wrong": 0,
+        "rejected": 1,
+        "negative": 23,
+        "false_accept": 0,
+        "raw_accuracy": 0.9886363636363636,
+        "by_digit": {
+          "1": {
+            "total": 22,
+            "correct": 22
+          },
+          "2": {
+            "total": 23,
+            "correct": 22
+          },
+          "3": {
+            "total": 20,
+            "correct": 20
+          }
+        }
+      }
+    },
+    {
+      "epoch": 20,
+      "loss": 0.11472306528995777,
+      "temperature": 1.0,
+      "field_calibration": {
+        "positive": 14,
+        "correct": 10,
+        "wrong": 0,
+        "rejected": 4,
+        "negative": 5,
+        "false_accept": 0,
+        "raw_accuracy": 1.0,
+        "by_digit": {
+          "1": {
+            "total": 2,
+            "correct": 2
+          },
+          "2": {
+            "total": 6,
+            "correct": 4
+          },
+          "3": {
+            "total": 6,
+            "correct": 4
+          }
+        }
+      },
+      "historical_calibration": {
+        "positive": 65,
+        "correct": 64,
+        "wrong": 0,
+        "rejected": 1,
+        "negative": 23,
+        "false_accept": 0,
+        "raw_accuracy": 0.9886363636363636,
+        "by_digit": {
+          "1": {
+            "total": 22,
+            "correct": 22
+          },
+          "2": {
+            "total": 23,
+            "correct": 22
+          },
+          "3": {
+            "total": 20,
+            "correct": 20
+          }
+        }
+      }
+    },
+    {
+      "epoch": 21,
+      "loss": 0.1128451280809682,
+      "temperature": 0.7,
+      "field_calibration": {
+        "positive": 14,
+        "correct": 11,
+        "wrong": 0,
+        "rejected": 3,
+        "negative": 5,
+        "false_accept": 0,
+        "raw_accuracy": 1.0,
+        "by_digit": {
+          "1": {
+            "total": 2,
+            "correct": 2
+          },
+          "2": {
+            "total": 6,
+            "correct": 5
+          },
+          "3": {
+            "total": 6,
+            "correct": 4
+          }
+        }
+      },
+      "historical_calibration": {
+        "positive": 65,
+        "correct": 64,
+        "wrong": 0,
+        "rejected": 1,
+        "negative": 23,
+        "false_accept": 0,
+        "raw_accuracy": 0.9886363636363636,
+        "by_digit": {
+          "1": {
+            "total": 22,
+            "correct": 22
+          },
+          "2": {
+            "total": 23,
+            "correct": 22
+          },
+          "3": {
+            "total": 20,
+            "correct": 20
+          }
+        }
+      }
+    },
+    {
+      "epoch": 22,
+      "loss": 0.11863694596907189,
+      "temperature": 1.0,
+      "field_calibration": {
+        "positive": 14,
+        "correct": 11,
+        "wrong": 0,
+        "rejected": 3,
+        "negative": 5,
+        "false_accept": 0,
+        "raw_accuracy": 0.9473684210526315,
+        "by_digit": {
+          "1": {
+            "total": 2,
+            "correct": 2
+          },
+          "2": {
+            "total": 6,
+            "correct": 5
+          },
+          "3": {
+            "total": 6,
+            "correct": 4
+          }
+        }
+      },
+      "historical_calibration": {
+        "positive": 65,
+        "correct": 64,
+        "wrong": 0,
+        "rejected": 1,
+        "negative": 23,
+        "false_accept": 0,
+        "raw_accuracy": 0.9886363636363636,
+        "by_digit": {
+          "1": {
+            "total": 22,
+            "correct": 22
+          },
+          "2": {
+            "total": 23,
+            "correct": 22
+          },
+          "3": {
+            "total": 20,
+            "correct": 20
+          }
+        }
+      }
+    },
+    {
+      "epoch": 23,
+      "loss": 0.10843650739768455,
+      "temperature": 0.9,
+      "field_calibration": {
+        "positive": 14,
+        "correct": 11,
+        "wrong": 0,
+        "rejected": 3,
+        "negative": 5,
+        "false_accept": 0,
+        "raw_accuracy": 0.9473684210526315,
+        "by_digit": {
+          "1": {
+            "total": 2,
+            "correct": 2
+          },
+          "2": {
+            "total": 6,
+            "correct": 5
+          },
+          "3": {
+            "total": 6,
+            "correct": 4
+          }
+        }
+      },
+      "historical_calibration": {
+        "positive": 65,
+        "correct": 64,
+        "wrong": 0,
+        "rejected": 1,
+        "negative": 23,
+        "false_accept": 0,
+        "raw_accuracy": 0.9886363636363636,
+        "by_digit": {
+          "1": {
+            "total": 22,
+            "correct": 22
+          },
+          "2": {
+            "total": 23,
+            "correct": 22
+          },
+          "3": {
+            "total": 20,
+            "correct": 20
+          }
+        }
+      }
+    },
+    {
+      "epoch": 24,
+      "loss": 0.12000917669000297,
+      "temperature": 0.9,
+      "field_calibration": {
+        "positive": 14,
+        "correct": 11,
+        "wrong": 0,
+        "rejected": 3,
+        "negative": 5,
+        "false_accept": 0,
+        "raw_accuracy": 0.9473684210526315,
+        "by_digit": {
+          "1": {
+            "total": 2,
+            "correct": 2
+          },
+          "2": {
+            "total": 6,
+            "correct": 5
+          },
+          "3": {
+            "total": 6,
+            "correct": 4
+          }
+        }
+      },
+      "historical_calibration": {
+        "positive": 65,
+        "correct": 64,
+        "wrong": 0,
+        "rejected": 1,
+        "negative": 23,
+        "false_accept": 0,
+        "raw_accuracy": 0.9886363636363636,
+        "by_digit": {
+          "1": {
+            "total": 22,
+            "correct": 22
+          },
+          "2": {
+            "total": 23,
+            "correct": 22
+          },
+          "3": {
+            "total": 20,
+            "correct": 20
+          }
+        }
+      }
+    }
+  ],
+  "v7_uncalibrated": {
+    "field_calibration": {
+      "positive": 14,
+      "correct": 12,
+      "wrong": 0,
+      "rejected": 2,
+      "negative": 5,
+      "false_accept": 0,
+      "raw_accuracy": 0.9473684210526315,
+      "by_digit": {
+        "1": {
+          "total": 2,
+          "correct": 2
+        },
+        "2": {
+          "total": 6,
+          "correct": 5
+        },
+        "3": {
+          "total": 6,
+          "correct": 5
+        }
+      }
+    },
+    "field_test": {
+      "positive": 21,
+      "correct": 16,
+      "wrong": 0,
+      "rejected": 5,
+      "negative": 18,
+      "false_accept": 0,
+      "raw_accuracy": 0.9487179487179487,
+      "by_digit": {
+        "1": {
+          "total": 4,
+          "correct": 4
+        },
+        "2": {
+          "total": 9,
+          "correct": 7
+        },
+        "3": {
+          "total": 8,
+          "correct": 5
+        }
+      }
+    },
+    "historical_calibration": {
+      "positive": 65,
+      "correct": 64,
+      "wrong": 0,
+      "rejected": 1,
+      "negative": 23,
+      "false_accept": 0,
+      "raw_accuracy": 0.9886363636363636,
+      "by_digit": {
+        "1": {
+          "total": 22,
+          "correct": 22
+        },
+        "2": {
+          "total": 23,
+          "correct": 22
+        },
+        "3": {
+          "total": 20,
+          "correct": 20
+        }
+      }
+    },
+    "historical_test": {
+      "positive": 63,
+      "correct": 60,
+      "wrong": 0,
+      "rejected": 3,
+      "negative": 23,
+      "false_accept": 0,
+      "raw_accuracy": 1.0,
+      "by_digit": {
+        "1": {
+          "total": 21,
+          "correct": 20
+        },
+        "2": {
+          "total": 23,
+          "correct": 22
+        },
+        "3": {
+          "total": 19,
+          "correct": 18
+        }
+      }
+    },
+    "historical_motion_test": {
+      "positive": 189,
+      "correct": 159,
+      "wrong": 2,
+      "rejected": 28,
+      "negative": 69,
+      "false_accept": 0,
+      "raw_accuracy": 0.9728682170542635,
+      "by_digit": {
+        "1": {
+          "total": 63,
+          "correct": 52
+        },
+        "2": {
+          "total": 69,
+          "correct": 57
+        },
+        "3": {
+          "total": 57,
+          "correct": 50
+        }
+      }
+    }
+  },
+  "thresholds": {
+    "1": 0.92,
+    "2": 0.991,
+    "3": 0.977
+  }
+}

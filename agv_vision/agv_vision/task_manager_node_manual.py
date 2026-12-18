@@ -50,6 +50,7 @@ import cv2
 import numpy as np
 import rclpy
 from rclpy.node import Node
+from rclpy.qos import QoSProfile, ReliabilityPolicy, DurabilityPolicy
 from sensor_msgs.msg import Image
 from std_msgs.msg import Bool, String
 from agv_vision.camera_modes import DEFAULT_MAIN_CAMERA_RES, MAIN_CAMERA_SIZES, scale_camera_roi
@@ -477,14 +478,19 @@ class TaskManagerNodeManual(HeartbeatTaskMixin, Node):
         )
 
         # ROS 通信
+        image_qos = QoSProfile(
+            depth=1,
+            reliability=ReliabilityPolicy.BEST_EFFORT,
+            durability=DurabilityPolicy.VOLATILE,
+        )
         self.pub_status = self.create_publisher(String, '/task/status', 10)
         self.pub_serial_cmd = self.create_publisher(String, '/serial_bridge/cmd', 10)
-        self.pub_processed = self.create_publisher(Image, '/material_detect/processed_image', 10)
+        self.pub_processed = self.create_publisher(Image, '/material_detect/processed_image', image_qos)
         self.pub_qr_trigger = self.create_publisher(Bool, '/qr_scan/trigger', 10)
         self.flow_log = FlowLog(self.create_publisher(String, '/task/serial_log', 10))
         self.protocol = BridgeProtocol(self)
 
-        self.sub_image = self.create_subscription(Image, '/camera/image_raw', self.image_callback, 10)
+        self.sub_image = self.create_subscription(Image, '/camera/image_raw', self.image_callback, image_qos)
         if QRResult is not None:
             self.sub_qr = self.create_subscription(QRResult, '/qr_scan/result', self.qr_result_callback, 10)
         else:
@@ -1417,7 +1423,12 @@ class TaskManagerNodeManual(HeartbeatTaskMixin, Node):
             self.trigger_manual_arrive(source='画面按钮')
 
     def _publish_image(self, frame):
+        if self.pub_processed.get_subscription_count() == 0:
+            return
         try:
+            if frame.shape[1] > 640:
+                h = max(1, round(frame.shape[0] * 640 / frame.shape[1]))
+                frame = cv2.resize(frame, (640, h))
             msg = self.bridge.cv2_to_imgmsg(frame, encoding='bgr8')
             self.pub_processed.publish(msg)
         except Exception as error:
